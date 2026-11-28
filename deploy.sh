@@ -19,7 +19,18 @@ done
 show_management_menu=true
 build_images=false
 configuration_args=()
+routing_prepare_args=()
+expect_newapi_container=false
 for argument in "$@"; do
+  if [[ "$expect_newapi_container" == true ]]; then
+    routing_prepare_args+=(--newapi-container "$argument")
+    expect_newapi_container=false
+  else
+    case "$argument" in
+      --newapi-container) expect_newapi_container=true ;;
+      --newapi-container=*) routing_prepare_args+=("$argument") ;;
+    esac
+  fi
   if [[ "$argument" == --non-interactive ]]; then show_management_menu=false; fi
   if [[ "$argument" == --build ]]; then build_images=true
   else configuration_args+=("$argument"); fi
@@ -28,10 +39,15 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 deployment_stage='运行环境检查'
 compose_args=()
+probe_routing_touched=false
 deployment_failed() {
   local result="$1"
   trap - ERR
   printf '\n[部署失败] %s，退出码 %s；当前未通过部署验证。\n' "$deployment_stage" "$result" >&2
+  if [[ "$probe_routing_touched" == true ]]; then
+    python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action rollback ||
+      printf '[探针] 入口自动回滚未完成，请查看探针接入状态；不会覆盖外部配置的新改动。\n' >&2
+  fi
   if [[ "${#compose_args[@]}" -gt 0 ]]; then
     python3 "$ROOT_DIR/scripts/deploy-diagnostics.py" --root "$ROOT_DIR" \
       --stage "$deployment_stage" --exit-code "$result" -- "${compose_args[@]}" || true
@@ -64,6 +80,7 @@ for variable in APP_MODE MAIN_DB_DRIVER MAIN_DB_DSN LOG_DB_DRIVER LOG_DB_DSN \
   MANAGEMENT_DB_DRIVER MANAGEMENT_DB_DSN NEWAPI_UPSTREAM NEWAPI_ADMIN_TOKEN \
   NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT LOGIN_PROBE_ENABLED \
   PROBE_BIND_ADDRESS PROBE_HOST_PORT PROBE_TRUSTED_PROXIES \
+  PROBE_NEWAPI_UPSTREAM PROBE_AUTO_INJECT PROBE_NGINX_CONF PROBE_ENTRY_ORIGIN \
   SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET PROBE_SHARED_SECRET \
   GEOIP_CITY_PATH GEOIP_ASN_PATH GEOIP_ISP_PATH GEOIP_ANONYMOUS_PATH \
   IP_INTELLIGENCE_DIR NETWORK_HISTORY_COMPLETE DATA_DIR SITEADMIN_CONFIG_FILE \
@@ -74,7 +91,11 @@ done
 [[ ! -L data && ! -L data/ip-intelligence ]] ||
   fail '受管理的数据目录不能是符号链接。'
 mkdir -p data/ip-intelligence
+deployment_stage='探针自动接入规划'
+probe_routing_touched=true
+python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action prepare "${routing_prepare_args[@]}"
 probe_enabled="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read LOGIN_PROBE_ENABLED)"
+probe_auto_inject="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read PROBE_AUTO_INJECT)"
 prepare_args=(--root "$ROOT_DIR")
 if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then prepare_args+=(--probe); fi
 
@@ -109,6 +130,14 @@ deployment_stage='服务健康和业务连接验证'
 printf '\n[5/5] 等待常驻容器健康，验证网页、登录入口与业务连接…\n'
 python3 "$ROOT_DIR/scripts/verify-deployment.py" "${verify_args[@]}"
 python3 "$ROOT_DIR/scripts/check-panel-compose.py" --root "$ROOT_DIR"
+deployment_stage='探针入口注入和验证'
+python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action apply
+if [[ "$probe_enabled" == true && "$probe_auto_inject" == true && "$mode" == live ]]; then
+  docker compose "${compose_args[@]}" up -d --no-build --no-deps --force-recreate login-probe
+  python3 "$ROOT_DIR/scripts/verify-deployment.py" "${verify_args[@]}"
+fi
+python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action verify
+probe_routing_touched=false
 docker compose "${compose_args[@]}" ps --all
 published_address="$(docker compose "${compose_args[@]}" port site-admin 18080)"
 printf '\n[部署成功] 全部必要服务与连接验证通过。\n'
@@ -124,7 +153,11 @@ printf '[配置] %s/.env；已有连接、机器密钥和持久数据保留。\n
 printf '[宝塔编排文件] %s\n' "$runtime_compose"
 printf '[IP 情报] 首次后台初始化，进度在 IP 分析页面查看。\n'
 if [[ "$probe_enabled" != true && "$probe_enabled" != 1 ]]; then
-  printf '[探针] 当前未启用；配置上游与路由后可启用独立探针。\n'
+  printf '[探针] 当前安装明确关闭探针，未执行自动注入。\n'
+elif [[ "$probe_auto_inject" == true && "$mode" == live ]]; then
+  printf '[探针] 已在外层入口验证自动注入，NewAPI 项目文件保持原样。\n'
+else
+  printf '[探针] 进程已启动，当前模式未执行入口自动接入。\n'
 fi
 trap - ERR
 if [[ "$show_management_menu" == true && -t 0 && -t 1 && "${YUNLAN_MANAGE_MENU:-}" != 1 ]]; then

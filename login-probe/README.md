@@ -8,6 +8,7 @@
 | 环境变量 | 作用 |
 | --- | --- |
 | `NEWAPI_UPSTREAM` | NewAPI HTTP(S) 源站，例如 `http://127.0.0.1:3000` |
+| `PROBE_NEWAPI_UPSTREAM` | 可选探针直连源站，优先于环境变量和已保存的 `NEWAPI_UPSTREAM`；入口域名经过探针时使用内部源站，避免循环转发 |
 | `SITEADMIN_ORIGIN` | 站长后台源站，例如 `http://127.0.0.1:18080` |
 | `PROBE_SHARED_SECRET` | 与站长后台相同的 32–128 位 URL 安全机器密钥 |
 | `PROBE_LISTEN` | 默认 `127.0.0.1:18081` |
@@ -15,16 +16,21 @@
 | `PROBE_TRUSTED_PROXIES` | 实际入口代理的 CIDR，逗号分隔，默认不信任任何转发头 |
 | `SITEADMIN_CONFIG_FILE` | 可选站长后台 `connections.json`，只继承其中的 `NEWAPI_UPSTREAM`，重启生效 |
 
-配置后在此目录执行 `go run .`。本次开发没有修改任何在线反向代理或 NewAPI 配置。
-后续接入时，控制台与认证路径经此网关；模型调用路径保留原转发。
+配置后在此目录执行 `go run .`。Linux 正式安装默认启动探针并自动接入可识别的
+外层 Nginx；独立运行本模块不执行入口切换。注入由网关响应完成，不修改 NewAPI
+源码、镜像、容器、数据库或项目文件。控制台与认证路径经此网关；模型调用仍转发原服务。
 需要同时正确保留主机名、HTTPS 协议及 NewAPI 自身的可信代理设置。
 
 完整 Docker 编排与 Windows 启停见
-[集成运行与部署](../docs/integrated-deployment.md)。Compose 使用 `probe` profile，
+[集成运行与部署](../docs/integrated-deployment.md)。Linux 安装器默认
+`LOGIN_PROBE_ENABLED=true`、`PROBE_AUTO_INJECT=true`，已有明确关闭设置保留。
+Compose 使用 `probe` profile，
 Windows 使用 `Start-Integrated.ps1 -EnableProbe`；上游未配置时不会假装探针已接入。
 同机 Nginx 路由模板见 [nginx-locations.conf.example](nginx-locations.conf.example)，
 控制台和认证入口转发到 `18081`，模型路径保留 `3000` 原入口。入口代理位于宿主机时，
-探针需信任实际可见的代理来源地址；容器网络下通常不是 `127.0.0.1`，先核对来源再配置 CIDR。
+探针需信任实际可见的代理来源地址；容器网络下通常不是 `127.0.0.1`。
+自动接入通过认证对端接口固定实际代理单 IP，重建探针后再经真实入口复验；
+失败恢复原路由，不放宽 CSP 或信任整个网段。管理菜单停止服务前先恢复入口。
 
 ## 运行状态
 
@@ -33,6 +39,13 @@ Windows 使用 `Start-Integrated.ps1 -EnableProbe`；上游未配置时不会假
 检查上游公共状态、采集端存活和本地队列，只返回就绪布尔值、待发送及隔离事件数量。
 接口不展示地址凭据和登录事件内容，不生成登录事件。入口代理仍需实际转发控制台和
 认证路径到网关，服务存活不等同于登录流量已接通。
+
+`GET /_siteadmin_probe/peer` 同样要求 `X-Siteadmin-Probe` 机器密钥，只返回
+`{"peer_ip":"实际套接字对端 IP","trusted_proxy":true或false}`。对端 IP 忽略
+`X-Forwarded-For`、`X-Real-IP` 和可信代理配置，供安装器固定 `/32` 或 `/128`
+信任范围；布尔值只反映运行中的探针是否信任该套接字 IP，用于重启后复验。
+请求错误、认证失败和日志均不回显机器密钥。所有探针转发的源站响应包含固定的
+`X-Siteadmin-Probe: active`，供入口接入验证；此标记不是机器密钥，也不代表认证完成。
 
 ## 已实现的采集
 
@@ -75,4 +88,7 @@ HTML 支持 gzip 解码并更新缓存校验头，普通 API、SSE、WebSocket �
 
 `go test ./...`、`go vet ./...`、`go build .`；浏览器脚本用 `node --check probe.js`。
 测试覆盖认证中间态、旧版结果兼容、凭据排除、可信代理边界、HTTPS 终止、
-CSP/压缩、签名重试、坏事件隔离和 SSE 首块透传。
+CSP/压缩、签名重试、坏事件隔离、SSE 首块透传、直连源站优先级和机器认证对端探测。
+Linux 还可运行 `python3 ../scripts/probe-injection-e2e.py`，使用真实 Nginx、
+Go 探针和本地源站验证入口切换、脚本执行、签名事件、IP 防伪、流式响应和回滚。
+该夹具仅替代容器发现、已保存连接的读取位置与实例代次，不替代 Nginx 或探针 HTTP 链路。

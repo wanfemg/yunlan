@@ -142,6 +142,7 @@ services:
     stop_grace_period: 15s
     environment:
       NEWAPI_UPSTREAM: ${NEWAPI_UPSTREAM:-}
+      PROBE_NEWAPI_UPSTREAM: ${PROBE_NEWAPI_UPSTREAM:-}
       SITEADMIN_ORIGIN: http://127.0.0.1:18080
       SITEADMIN_CONFIG_FILE: /siteadmin-data/connections.json
       PROBE_LISTEN: 0.0.0.0:18081

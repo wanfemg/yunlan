@@ -24,11 +24,6 @@ for argument in "$@"; do
   esac
 done
 
-if [[ ! -t 0 || ! -t 1 ]]; then
-  printf 'yunlan: 管理菜单需要交互式终端（TTY）。请在终端中运行：bash scripts/manage-install.sh\n' >&2
-  exit 2
-fi
-
 pause() {
   printf '\n按回车键返回菜单…'
   IFS= read -r _ || true
@@ -75,6 +70,7 @@ clear_compose_environment() {
     MANAGEMENT_DB_DRIVER MANAGEMENT_DB_DSN NEWAPI_UPSTREAM NEWAPI_ADMIN_TOKEN \
     NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT LOGIN_PROBE_ENABLED \
     PROBE_BIND_ADDRESS PROBE_HOST_PORT PROBE_TRUSTED_PROXIES \
+    PROBE_NEWAPI_UPSTREAM PROBE_AUTO_INJECT PROBE_NGINX_CONF PROBE_ENTRY_ORIGIN \
     SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET PROBE_SHARED_SECRET \
     GEOIP_CITY_PATH GEOIP_ASN_PATH GEOIP_ISP_PATH GEOIP_ANONYMOUS_PATH \
     IP_INTELLIGENCE_DIR NETWORK_HISTORY_COMPLETE DATA_DIR SITEADMIN_CONFIG_FILE \
@@ -82,7 +78,7 @@ clear_compose_environment() {
 }
 
 build_compose_args() {
-  local probe_enabled runtime_compose
+  local runtime_compose action="${1:-refresh}"
   local -a prepare_args
   [[ -f "$ROOT_DIR/.env" ]] || {
     printf 'yunlan: 尚未生成 .env 配置。请先打开“连接配置”运行部署向导。\n' >&2
@@ -108,35 +104,67 @@ build_compose_args() {
   clear_compose_environment
   prepare_args=(--root "$ROOT_DIR")
   if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then prepare_args+=(--probe); fi
-  runtime_compose="$(python3 "$ROOT_DIR/scripts/prepare-compose.py" "${prepare_args[@]}")" || return 1
+  if [[ "$action" == existing && -f "$ROOT_DIR/.yunlan.runtime.yaml" && ! -L "$ROOT_DIR/.yunlan.runtime.yaml" ]]; then
+    runtime_compose="$ROOT_DIR/.yunlan.runtime.yaml"
+  else
+    runtime_compose="$(python3 "$ROOT_DIR/scripts/prepare-compose.py" "${prepare_args[@]}")" || return 1
+  fi
   [[ "$runtime_compose" == "$ROOT_DIR/.yunlan.runtime.yaml" ]] || return 1
   COMPOSE_ARGS=(docker compose --project-name yunlan --project-directory "$ROOT_DIR" --env-file "$ROOT_DIR/.env" -f "$runtime_compose")
   INITIALIZATION_ARGS=(docker compose --project-name yunlan --project-directory "$ROOT_DIR" --env-file "$ROOT_DIR/.env" -f "$ROOT_DIR/compose.yaml")
-  VERIFY_ARGS=(--project-name yunlan --mode "$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read APP_MODE)" --compose-file "$runtime_compose")
+  app_mode="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read APP_MODE)" || return 1
+  probe_auto_inject="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read PROBE_AUTO_INJECT)" || return 1
+  VERIFY_ARGS=(--project-name yunlan --mode "$app_mode" --compose-file "$runtime_compose")
   if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then VERIFY_ARGS+=(--probe); fi
 }
 
 start_services() {
-  python3 "$ROOT_DIR/scripts/migrate-compose.py" --root "$ROOT_DIR" &&
+  bring_up_services start
+}
+
+bring_up_services() {
+  local operation="$1" result
+  clear_compose_environment
+  if python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action prepare &&
+    build_compose_args &&
+    python3 "$ROOT_DIR/scripts/migrate-compose.py" --root "$ROOT_DIR" &&
     "${INITIALIZATION_ARGS[@]}" run --rm --no-deps initialize-data &&
     "${COMPOSE_ARGS[@]}" up -d --no-build --remove-orphans &&
+    { [[ "$operation" != restart ]] || "${COMPOSE_ARGS[@]}" restart; } &&
     python3 "$ROOT_DIR/scripts/verify-deployment.py" "${VERIFY_ARGS[@]}" &&
-    python3 "$ROOT_DIR/scripts/check-panel-compose.py" --root "$ROOT_DIR"
+    python3 "$ROOT_DIR/scripts/check-panel-compose.py" --root "$ROOT_DIR" &&
+    apply_probe; then
+    return 0
+  else
+    result=$?
+    python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action rollback ||
+      printf '[探针] 入口恢复未通过，未覆盖外部配置的新改动。\n' >&2
+    return "$result"
+  fi
+}
+
+apply_probe() {
+  python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action apply || return 1
+  if [[ "$probe_enabled" == true && "$probe_auto_inject" == true && "$app_mode" == live ]]; then
+    "${COMPOSE_ARGS[@]}" up -d --no-build --no-deps --force-recreate login-probe || return 1
+    python3 "$ROOT_DIR/scripts/verify-deployment.py" "${VERIFY_ARGS[@]}" || return 1
+  fi
+  python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action verify
+}
+
+stop_services() {
+  python3 "$ROOT_DIR/scripts/probe-routing.py" --root "$ROOT_DIR" --action rollback &&
+    "${COMPOSE_ARGS[@]}" stop
 }
 
 restart_services() {
-  python3 "$ROOT_DIR/scripts/migrate-compose.py" --root "$ROOT_DIR" &&
-    "${INITIALIZATION_ARGS[@]}" run --rm --no-deps initialize-data &&
-    "${COMPOSE_ARGS[@]}" up -d --no-build --remove-orphans &&
-    "${COMPOSE_ARGS[@]}" restart &&
-    python3 "$ROOT_DIR/scripts/verify-deployment.py" "${VERIFY_ARGS[@]}" &&
-    python3 "$ROOT_DIR/scripts/check-panel-compose.py" --root "$ROOT_DIR"
+  bring_up_services restart
 }
 
 service_menu() {
   require_checkout || { pause; return; }
   if ! require_docker_compose; then pause; return; fi
-  if ! build_compose_args; then pause; return; fi
+  if ! build_compose_args existing; then pause; return; fi
 
   while true; do
     printf '\n========== 服务管理 ==========\n'
@@ -144,7 +172,7 @@ service_menu() {
     IFS= read -r -p '请选择：' choice || return
     case "$choice" in
       1) run_command '启动并验证 yunlan 服务' start_services ;;
-      2) run_command '停止 yunlan 服务并保留数据卷' "${COMPOSE_ARGS[@]}" stop ;;
+      2) run_command '恢复原入口后停止 yunlan 服务，保留数据卷' stop_services ;;
       3) run_command '重启并验证 yunlan 服务' restart_services ;;
       4) run_command '查看 yunlan 服务状态' "${COMPOSE_ARGS[@]}" ps ;;
       5)
@@ -235,4 +263,10 @@ main_menu() {
 }
 
 declare -a COMPOSE_ARGS=()
-main_menu
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    printf 'yunlan: 管理菜单需要交互式终端（TTY）。请在终端中运行：bash scripts/manage-install.sh\n' >&2
+    exit 2
+  fi
+  main_menu
+fi

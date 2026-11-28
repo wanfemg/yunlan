@@ -24,10 +24,13 @@ class DeployCLITests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         shutil.copyfile(ROOT / "deploy.sh", self.root / "deploy.sh")
+        shutil.copyfile(ROOT / "scripts" / "manage-install.sh", self.root / "scripts" / "manage-install.sh")
+        (self.root / "install.sh").write_text("# fixture\n", encoding="utf-8")
         (self.root / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
         (self.root / ".env").write_text("APP_MODE=demo\n", encoding="utf-8")
         for name in ("configure-install.py", "verify-deployment.py", "deploy-diagnostics.py",
-                     "prepare-compose.py", "migrate-compose.py", "check-panel-compose.py"):
+                     "prepare-compose.py", "migrate-compose.py", "check-panel-compose.py",
+                     "probe-routing.py"):
             (self.root / "scripts" / name).write_text("# fixture\n", encoding="utf-8")
         self.log = self.root / "calls"
         self.fixture(
@@ -42,6 +45,7 @@ fi
 case " $* " in
   *" pull "*) exit "${FAKE_PULL_FAIL:-0}" ;;
   *" run "*) exit "${FAKE_INIT_FAIL:-0}" ;;
+  *" --force-recreate login-probe "*) exit "${FAKE_RECREATE_FAIL:-0}" ;;
   *" up "*) exit "${FAKE_UP_FAIL:-0}" ;;
   *" port site-admin 18080 "*) printf '127.0.0.1:18080\\n' ;;
 esac
@@ -55,7 +59,8 @@ case "$1" in
   */configure-install.py)
     case " $* " in
       *" --read LOGIN_PROBE_ENABLED "*) printf '%s\\n' "${FAKE_PROBE_ENABLED:-false}" ;;
-      *" --read APP_MODE "*) printf 'demo\\n' ;;
+      *" --read APP_MODE "*) printf '%s\\n' "${FAKE_MODE:-demo}" ;;
+      *" --read PROBE_AUTO_INJECT "*) printf '%s\\n' "${FAKE_PROBE_AUTO:-true}" ;;
     esac ;;
   */verify-deployment.py) exit "${FAKE_VERIFY_FAIL:-0}" ;;
   */deploy-diagnostics.py) printf 'fixture diagnostics\\n' >&2 ;;
@@ -64,6 +69,13 @@ case "$1" in
     printf '%s/.yunlan.runtime.yaml\\n' "$3" ;;
   */migrate-compose.py) exit "${FAKE_MIGRATE_FAIL:-0}" ;;
   */check-panel-compose.py) exit "${FAKE_PANEL_FAIL:-0}" ;;
+  */probe-routing.py)
+    case "$5" in
+      prepare) exit "${FAKE_ATTACH_FAIL:-0}" ;;
+      apply) exit "${FAKE_APPLY_FAIL:-0}" ;;
+      verify) exit "${FAKE_PROBE_VERIFY_FAIL:-0}" ;;
+      rollback) exit "${FAKE_ROLLBACK_FAIL:-0}" ;;
+    esac ;;
 esac
 """,
         )
@@ -184,6 +196,126 @@ esac
         self.assertNotIn(" up ", calls)
         self.assertIn("/deploy-diagnostics.py", calls)
         self.assertNotIn("[部署成功]", result.stdout)
+
+    def test_failed_probe_auto_attach_never_reports_installation_success(self):
+        result, calls = self.deploy(FAKE_ATTACH_FAIL="24")
+        self.assertEqual(result.returncode, 24, result.stdout)
+        self.assertIn("/probe-routing.py", calls)
+        self.assertNotIn("[部署成功]", result.stdout)
+        self.assertIn("--action rollback", calls)
+
+    def test_live_probe_recreates_after_pinning_and_verifies_actual_entry(self):
+        result, calls = self.deploy(FAKE_MODE="live", FAKE_PROBE_ENABLED="true")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertLess(calls.index("--action apply"), calls.index("--force-recreate login-probe"))
+        self.assertLess(calls.index("--force-recreate login-probe"), calls.index("--action verify"))
+        self.assertNotIn("--action rollback", calls)
+        self.assertIn("已在外层入口验证自动注入", result.stdout)
+
+    def test_explicit_newapi_selection_reaches_probe_planning(self):
+        for arguments in (("--newapi-container", "new-api-second"), ("--newapi-container=new-api-second",)):
+            with self.subTest(arguments=arguments):
+                if self.log.exists():
+                    self.log.unlink()
+                result, calls = self.deploy(*arguments)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                planning = next(line for line in calls.splitlines()
+                                if "/probe-routing.py" in line and "--action prepare" in line)
+                self.assertIn("new-api-second", planning)
+                self.assertIn("--newapi-container", planning)
+
+    def test_failed_probe_apply_restores_entry_and_preserves_original_error(self):
+        result, calls = self.deploy(FAKE_APPLY_FAIL="25", FAKE_ROLLBACK_FAIL="99")
+        self.assertEqual(result.returncode, 25, result.stdout)
+        self.assertIn("--action rollback", calls)
+        self.assertNotIn("--action verify", calls)
+        self.assertNotIn("[部署成功]", result.stdout)
+
+    def test_failed_probe_recreation_restores_original_entry(self):
+        result, calls = self.deploy(
+            FAKE_MODE="live", FAKE_PROBE_ENABLED="true", FAKE_RECREATE_FAIL="26",
+        )
+        self.assertEqual(result.returncode, 26, result.stdout)
+        self.assertIn("--action apply", calls)
+        self.assertIn("--action rollback", calls)
+        self.assertNotIn("--action verify", calls)
+        self.assertNotIn("[部署成功]", result.stdout)
+
+    def test_failed_entry_verification_rolls_back_without_success(self):
+        result, calls = self.deploy(FAKE_PROBE_VERIFY_FAIL="27")
+        self.assertEqual(result.returncode, 27, result.stdout)
+        self.assertLess(calls.index("--action verify"), calls.index("--action rollback"))
+        self.assertNotIn("[部署成功]", result.stdout)
+
+    def test_demo_and_manual_mode_do_not_force_recreate_probe(self):
+        for mode, automatic in (("demo", "true"), ("live", "false")):
+            with self.subTest(mode=mode, automatic=automatic):
+                if self.log.exists():
+                    self.log.unlink()
+                result, calls = self.deploy(
+                    FAKE_MODE=mode, FAKE_PROBE_AUTO=automatic, FAKE_PROBE_ENABLED="true",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("--force-recreate login-probe", calls)
+                self.assertNotIn("已在外层入口验证自动注入", result.stdout)
+
+    def manage(self, operation, **overrides):
+        environment = dict(os.environ)
+        environment.update(
+            FAKE_CALLS=self.log.as_posix(),
+            FIXTURE_BIN=self.bin.as_posix(),
+            FIXTURE_SCRIPT=(self.root / "scripts" / "manage-install.sh").as_posix(),
+            FIXTURE_OPERATION=operation,
+        )
+        environment.update(overrides)
+        command = (
+            'if command -v cygpath >/dev/null; then FIXTURE_BIN="$(cygpath -u "$FIXTURE_BIN")"; fi; '
+            'export PATH="$FIXTURE_BIN:$PATH"; source "$FIXTURE_SCRIPT"; '
+            'case "$FIXTURE_OPERATION" in '
+            'start) start_services ;; restart) restart_services ;; '
+            'stop) build_compose_args existing && stop_services ;; '
+            'status) build_compose_args existing && "${COMPOSE_ARGS[@]}" ps ;; esac'
+        )
+        result = subprocess.run(
+            [BASH, "-c", command], env=environment, text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20,
+        )
+        return result, self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+
+    def test_manage_status_never_plans_or_changes_ingress(self):
+        (self.root / ".yunlan.runtime.yaml").write_text("services: {}\n", encoding="utf-8")
+        result, calls = self.manage("status", FAKE_ATTACH_FAIL="30")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(" ps", calls)
+        self.assertNotIn("/probe-routing.py", calls)
+        self.assertNotIn("/prepare-compose.py", calls)
+
+    def test_manage_stop_restores_original_ingress_before_stopping(self):
+        result, calls = self.manage("stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("--action prepare", calls)
+        self.assertLess(calls.index("--action rollback"), calls.index(" stop"))
+
+    def test_manage_stop_does_not_stop_gateway_after_failed_restoration(self):
+        result, calls = self.manage("stop", FAKE_ROLLBACK_FAIL="31")
+        self.assertEqual(result.returncode, 31, result.stdout)
+        self.assertNotIn(" stop", calls)
+
+    def test_manage_failed_readiness_restores_preexisting_ingress(self):
+        result, calls = self.manage("start", FAKE_VERIFY_FAIL="32")
+        self.assertEqual(result.returncode, 32, result.stdout)
+        self.assertIn("--action prepare", calls)
+        self.assertIn("--action rollback", calls)
+        self.assertNotIn("--action apply", calls)
+
+    def test_manage_restart_verifies_loaded_probe_and_rolls_back_on_error(self):
+        result, calls = self.manage(
+            "restart", FAKE_MODE="live", FAKE_PROBE_ENABLED="true", FAKE_PROBE_VERIFY_FAIL="33",
+        )
+        self.assertEqual(result.returncode, 33, result.stdout)
+        self.assertIn(" restart", calls)
+        self.assertLess(calls.index("--action apply"), calls.index("--force-recreate login-probe"))
+        self.assertLess(calls.index("--action verify"), calls.index("--action rollback"))
 
 
 if __name__ == "__main__":

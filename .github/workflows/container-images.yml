@@ -39,9 +39,14 @@ jobs:
           PROBE_SHARED_SECRET: yunlan-ci-probe-placeholder-not-production
         run: docker compose --profile probe config --quiet
 
+  probe-injection:
+    name: Verify automatic probe routing
+    needs: source-check
+    uses: ./.github/workflows/probe-injection.yml
+
   deployment-smoke:
     name: Run deployed containers and owner workflow
-    needs: source-check
+    needs: [source-check, probe-injection]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

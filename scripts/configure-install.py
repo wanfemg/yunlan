@@ -56,7 +56,7 @@ class ChineseArgumentParser(argparse.ArgumentParser):
 
 
 KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
-SAFE_READ_KEYS = {"APP_MODE", "LOGIN_PROBE_ENABLED"}
+SAFE_READ_KEYS = {"APP_MODE", "LOGIN_PROBE_ENABLED", "PROBE_AUTO_INJECT"}
 SAVED_CONNECTION_KEYS = {
     "APP_MODE", "MAIN_DB_DRIVER", "MAIN_DB_DSN", "LOG_DB_DRIVER", "LOG_DB_DSN",
     "MANAGEMENT_DB_DRIVER", "MANAGEMENT_DB_DSN", "NEWAPI_UPSTREAM",
@@ -379,6 +379,15 @@ def validated_origin(value):
     return value.rstrip("/")
 
 
+def boolean_setting(value, key):
+    normalized = value.strip().lower()
+    if normalized in ("true", "1"):
+        return "true"
+    if normalized in ("false", "0"):
+        return "false"
+    raise InstallError(key + " 只能设置为 true、false、1 或 0。")
+
+
 def main():
     parser = ChineseArgumentParser(description="站长后台安装配置向导。自动识别 NewAPI 容器、数据库和网络；已有配置会保留。", add_help=False)
     parser.add_argument("-h", "--help", action="help", help="显示中文帮助并退出")
@@ -398,7 +407,7 @@ def main():
             stored = saved_workspace_connections()
             print(stored.get("APP_MODE") or values.get("APP_MODE", ""))
             return 0
-        print(values.get(args.read, ""))
+        print(boolean_setting(values.get(args.read) or "true", args.read))
         return 0
     if not (root / "compose.yaml").is_file():
         raise InstallError("安装目录中缺少 compose.yaml，请从完整的站长后台项目目录运行部署。")
@@ -415,6 +424,7 @@ def main():
         "LOGIN_PROBE_ENABLED", "SITEADMIN_COOKIE_SECURE", "TIMEZONE",
         "ADMIN_TOKEN", "FINANCE_PROXY_SECRET", "PROBE_SHARED_SECRET",
         "YUNLAN_IMAGE", "YUNLAN_FINANCE_IMAGE", "YUNLAN_PROBE_IMAGE",
+        "PROBE_AUTO_INJECT", "PROBE_NGINX_CONF", "PROBE_ENTRY_ORIGIN", "PROBE_TRUSTED_PROXIES",
     )
     for key in allowed:
         if os.environ.get(key):
@@ -561,6 +571,28 @@ def main():
             if values["NEWAPI_UPSTREAM"] != origin or "NEWAPI_UPSTREAM" in updates:
                 updates["NEWAPI_UPSTREAM"] = origin
             values["NEWAPI_UPSTREAM"] = origin
+        probe_enabled = boolean_setting(values.get("LOGIN_PROBE_ENABLED") or "true", "LOGIN_PROBE_ENABLED")
+        auto_inject = boolean_setting(values.get("PROBE_AUTO_INJECT") or "true", "PROBE_AUTO_INJECT")
+        explicit_probe = bool(os.environ.get("LOGIN_PROBE_ENABLED")
+                              or not fresh and saved.get("LOGIN_PROBE_ENABLED"))
+        if selected_mode == "demo" and not values.get("NEWAPI_UPSTREAM"):
+            if probe_enabled == "true" and explicit_probe:
+                raise InstallError("启用登录探针需要 NEWAPI_UPSTREAM；演示模式缺少上游时不会启动探针。")
+            probe_enabled = "false"
+        if probe_enabled == "true" and selected_mode != "live":
+            values["NEWAPI_UPSTREAM"] = updates["NEWAPI_UPSTREAM"] = validated_origin(values["NEWAPI_UPSTREAM"])
+        if values.get("PROBE_ENTRY_ORIGIN"):
+            try:
+                entry_origin = validated_origin(values["PROBE_ENTRY_ORIGIN"])
+            except InstallError:
+                raise InstallError("PROBE_ENTRY_ORIGIN 必须是 HTTP 或 HTTPS 根地址，不能包含账号密码、路径或查询参数。") from None
+            values["PROBE_ENTRY_ORIGIN"] = updates["PROBE_ENTRY_ORIGIN"] = entry_origin
+        updates["LOGIN_PROBE_ENABLED"] = probe_enabled
+        updates["PROBE_AUTO_INJECT"] = auto_inject
+        if probe_enabled == "false" and explicit_probe:
+            print("[保留] LOGIN_PROBE_ENABLED=false，沿用明确关闭设置，自动注入不会执行。", flush=True)
+        elif auto_inject == "false":
+            print("[保留] PROBE_AUTO_INJECT=false，探针自动注入未启用。", flush=True)
         for prefix in ("LOG_DB", "MANAGEMENT_DB"):
             if bool(values.get(prefix + "_DSN")) != bool(values.get(prefix + "_DRIVER")):
                 raise InstallError(prefix + "_DSN 和 " + prefix + "_DRIVER 必须同时配置。")

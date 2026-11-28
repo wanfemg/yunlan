@@ -358,3 +358,126 @@ func TestSSEIsForwardedBeforeCompletion(t *testing.T) {
 		t.Fatalf("first streamed chunk unavailable: %q %v", first, err)
 	}
 }
+
+func TestDirectUpstreamTakesPrecedenceOverPublicAndSavedOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		name, saved, direct, expected string
+	}{
+		{"direct over environment", "", "http://new-api:3000", "http://new-api:3000"},
+		{"direct over saved", "https://public-newapi.example.com", "http://new-api:3000", "http://new-api:3000"},
+		{"saved fallback", "http://saved-new-api:3000", "", "http://saved-new-api:3000"},
+		{"environment fallback", "", "", "https://public-newapi.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PROBE_SHARED_SECRET", testSecret)
+			t.Setenv("NEWAPI_UPSTREAM", "https://public-newapi.example.com")
+			t.Setenv("PROBE_NEWAPI_UPSTREAM", tc.direct)
+			t.Setenv("SITEADMIN_ORIGIN", "http://127.0.0.1:18080")
+			t.Setenv("SITEADMIN_CONFIG_FILE", "")
+			if tc.saved != "" {
+				settings := filepath.Join(t.TempDir(), "connections.json")
+				document, _ := json.Marshal(map[string]any{"values": map[string]string{"NEWAPI_UPSTREAM": tc.saved}})
+				if err := os.WriteFile(settings, document, 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SITEADMIN_CONFIG_FILE", settings)
+				before, _ := os.ReadFile(settings)
+				t.Cleanup(func() {
+					after, err := os.ReadFile(settings)
+					if err != nil || !bytes.Equal(before, after) {
+						t.Fatalf("saved site-admin connections changed: %v", err)
+					}
+				})
+			}
+			config, err := loadProbeStartupConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.Upstream.String() != tc.expected {
+				t.Fatalf("wrong transport origin: got %s, want %s", config.Upstream, tc.expected)
+			}
+		})
+	}
+}
+
+func TestInvalidDirectUpstreamDoesNotFallBackOrExposeCredentials(t *testing.T) {
+	config := map[string]string{
+		"PROBE_SHARED_SECRET": testSecret, "SITEADMIN_ORIGIN": "http://127.0.0.1:18080",
+		"NEWAPI_UPSTREAM":       "http://new-api:3000",
+		"PROBE_NEWAPI_UPSTREAM": "http://user:private-origin-password@new-api:3000",
+	}
+	if _, err := loadProbeConfig(func(key string) string { return config[key] }); err == nil ||
+		!strings.Contains(err.Error(), "PROBE_NEWAPI_UPSTREAM") || strings.Contains(err.Error(), "private-origin-password") {
+		t.Fatalf("invalid direct upstream was accepted or leaked: %v", err)
+	}
+}
+
+func TestForwardedResponsesExposeOnlyPublicProbeMarker(t *testing.T) {
+	for _, path := range []string{"/login", "/api/status", "/v1/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			p := testProbe(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Siteadmin-Probe", "upstream-private-value")
+				_, _ = io.WriteString(w, "unchanged upstream body")
+			}), nil)
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			response := httptest.NewRecorder()
+			p.ServeHTTP(response, request)
+			if response.Header().Get("X-Siteadmin-Probe") != "active" {
+				t.Fatal("forwarded response lacks the public probe marker")
+			}
+			if response.Body.String() != "unchanged upstream body" ||
+				strings.Contains(response.Body.String(), testSecret) ||
+				strings.Contains(response.Header().Get("X-Siteadmin-Probe"), testSecret) {
+				t.Fatal("probe marker changed the body or exposed a machine secret")
+			}
+		})
+	}
+}
+
+func TestPeerEndpointAuthenticatesAndIgnoresForwardedClaims(t *testing.T) {
+	p := testProbe(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("peer endpoint must not contact the upstream")
+	}), nil)
+	p.config.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, tc := range []struct {
+		name, method, peer, expected string
+		headers                      []string
+		status                       int
+	}{
+		{"missing secret", http.MethodGet, "10.0.0.2:1234", "", nil, http.StatusUnauthorized},
+		{"wrong secret", http.MethodGet, "10.0.0.2:1234", "", []string{"private-wrong-secret"}, http.StatusUnauthorized},
+		{"duplicate secrets", http.MethodGet, "10.0.0.2:1234", "", []string{testSecret, testSecret}, http.StatusUnauthorized},
+		{"IPv4 socket", http.MethodGet, "10.0.0.2:1234", "10.0.0.2", []string{testSecret}, http.StatusOK},
+		{"IPv6 socket", http.MethodGet, "[2001:db8::2]:1234", "2001:db8::2", []string{testSecret}, http.StatusOK},
+		{"mapped socket", http.MethodGet, "[::ffff:10.0.0.2]:1234", "10.0.0.2", []string{testSecret}, http.StatusOK},
+		{"wrong method", http.MethodPost, "10.0.0.2:1234", "", []string{testSecret}, http.StatusMethodNotAllowed},
+		{"invalid socket", http.MethodGet, "private-invalid-peer", "", []string{testSecret}, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, probePrefix+"peer", nil)
+			request.RemoteAddr = tc.peer
+			request.Header.Set("X-Forwarded-For", "8.8.8.8")
+			request.Header.Set("X-Real-IP", "1.1.1.1")
+			for _, value := range tc.headers {
+				request.Header.Add("X-Siteadmin-Probe", value)
+			}
+			response := httptest.NewRecorder()
+			p.ServeHTTP(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("peer status %d, want %d", response.Code, tc.status)
+			}
+			if strings.Contains(response.Body.String(), testSecret) ||
+				strings.Contains(response.Body.String(), "private") || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("peer endpoint leaked a private value or can be cached")
+			}
+			if tc.expected != "" {
+				var value map[string]any
+				trusted := strings.HasPrefix(tc.expected, "10.")
+				if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil || len(value) != 2 ||
+					value["peer_ip"] != tc.expected || value["trusted_proxy"] != trusted {
+					t.Fatalf("peer endpoint trusted headers or exposed extra fields: %v %v", value, err)
+				}
+			}
+		})
+	}
+}
