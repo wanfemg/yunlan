@@ -11,7 +11,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 ```
 
 安装入口下载源码并执行仓库中的 `deploy.sh`，不是只启动一个主后台二进制。
-后台／前端、圈钱中心和登录注册探针均有对应容器构建，正式安装默认启用探针自动接入。
+后台／前端、圈钱中心和可选登录注册探针均有对应容器构建。
 默认拉取 GHCR 已发布的 `linux/amd64`／`linux/arm64` 镜像，与源码构建分开。
 当前源码需要自行构建时传入 `--build`；镜像拉取失败会明确停止，不会悄悄运行旧镜像。
 交互式安装完成后进入分级管理菜单，可管理服务、连接配置及 IP 情报；`--non-interactive`
@@ -54,8 +54,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 3. 检查本机运行容器的 Docker 网络与已发布端口；地址能唯一映射到数据库容器时，改写成可达端点并把 Yunlan 加入对应网络。
 4. 生成本项目的 `.env` 和 `.yunlan.compose.yaml`，合并为单一运行文件 `.yunlan.runtime.yaml`，不修改 NewAPI 容器或配置。
 5. 校验 Compose，拉取镜像并启动服务，再核对全部必要容器的健康状态。
-6. 验证首页 HTML、登录入口与正式模式的主库、日志库、管理库连接。
-7. 正式模式默认在外层 Nginx 接入独立探针，验证真实入口的响应标记、浏览器脚本和运行中代理信任，全部通过才报成功；接入失败恢复入口，不打印成功。
+6. 验证首页 HTML、登录入口与正式模式的主库、日志库、管理库连接，全部通过才报成功。
 
 无需 Compose 的 `--wait`／`--wait-timeout` 参数；服务就绪由安装器独立验证。
 没有交互终端时，完整连接信息采用默认监听地址与端口；必需连接缺失仍会明确报错。
@@ -94,27 +93,9 @@ bash deploy.sh --non-interactive
 | `NEWAPI_UPSTREAM` | NewAPI 登录与管理上游地址 |
 | `BIND_ADDRESS`／`HOST_PORT` | 宿主机监听地址／端口 |
 | `SITEADMIN_COOKIE_SECURE` | `auto`／`true`／`false`；正式 HTTPS 反代使用 `true` |
-| `LOGIN_PROBE_ENABLED` | 正式安装默认 `true`；明确设为 `false` 时不启动探针 |
-| `PROBE_AUTO_INJECT` | 默认 `true`；明确关闭时仅运行探针，不自动修改入口路由 |
-| `PROBE_NGINX_CONF` | 可选，限定现有外层 Nginx 配置的绝对路径，不能指向 NewAPI 项目内文件 |
-| `PROBE_ENTRY_ORIGIN` | 可选，限定 NewAPI 的浏览器入口根地址，用于多站点或多监听消歧 |
 
 `NEWAPI_UPSTREAM` 可使用实际站点域名，也支持自动识别的 Docker 内网地址。
 安装器验证该地址的登录设置可读取，以便验证码和二次验证沿用原实例配置。
-自动接入会将探针直连地址单独写入本项目 `PROBE_NEWAPI_UPSTREAM`，不覆盖公开入口，
-避免域名接入探针后循环转发。`PROBE_TRUSTED_PROXIES` 仅自动加入实际代理对端的
-单 IP `/32` 或 `/128`，不会信任整个 Docker 网段。
-
-已有明确的关闭配置会保留。旧安装需要同时启用探针与自动注入时执行：
-
-```bash
-LOGIN_PROBE_ENABLED=true PROBE_AUTO_INJECT=true bash install.sh --update
-```
-
-自动接入不修改 NewAPI 源码、镜像、容器、数据库或项目目录；修改对象只有外层入口。
-原始入口备份和接入状态保存在本项目的 `.runtime/probe-routing/` 与
-`.yunlan.probe-routing.json`。无法唯一识别入口或入口不受支持时会明确报错，
-已有服务可能已经启动，但不视为完成部署。严格 CSP 仍保留，不为注入放宽安全策略。
 
 ## 访问与登录
 
@@ -172,19 +153,17 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 docker compose --project-name yunlan -f .yunlan.runtime.yaml logs -f
 ```
 
-通过安装管理菜单停止服务，会先恢复 NewAPI 原入口再停止网关。命令行等价操作：
+停止当前项目：
 
 ```bash
-python3 scripts/probe-routing.py --root "$PWD" --action rollback &&
-docker compose --project-name yunlan -f .yunlan.runtime.yaml stop
+docker compose --project-name yunlan -f .yunlan.runtime.yaml down
 ```
 
 更新和停止均不删除持久数据卷。备份需要同时保存 `.env`、IP 情报目录，
 以及 `yunlan_site-admin-data`、`yunlan_finance-data`、`yunlan_probe-data` 数据卷。
 系统连接页保存的连接配置位于主服务数据卷内。
 
-正式安装默认启动探针并验证入口自动接入；单独执行 `docker compose up` 不会执行入口规划、
-备份、注入或回滚。后台反代使用 `18080`，`18081` 仅供 NewAPI 入口经过独立探针。
+探针在 `LOGIN_PROBE_ENABLED=true` 时启动；登录控制台和认证入口需配置相应反代路由，
 模型调用仍转发原 NewAPI。运行状态与真实来源、AI、钉钉投递是否接通分开核对，
 具体见 [集成运行与部署](integrated-deployment.md)。
 

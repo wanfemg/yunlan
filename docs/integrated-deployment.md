@@ -86,41 +86,24 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 | --- | --- | --- |
 | `site-admin` | 宿主机 `0.0.0.0:18080`，已有绑定保留 | `site-admin-data` |
 | `finance` | 共享网络空间内 `127.0.0.1:8765` | `finance-data` |
-| `login-probe` | 宿主机 `127.0.0.1:18081`，正式安装默认启用 | `probe-data` |
+| `login-probe` | 宿主机 `127.0.0.1:18081`，需启用 | `probe-data` |
 
 财务与探针共享主后台网络空间，使机器认证保持在环回地址。前端继续通过 `/money`
 嵌入财务；`/finance/` 及其 API 均经主后台代理。财务继承后台主数据库，后台配置文件
 只读挂载到辅助服务以同步运行模式与探针上游，不在财务页面重复输入数据库密码。
 
 开启真实模式时填写 `.env` 的 `APP_MODE=live`、主库连接及所需 NewAPI 管理桥。
-正式安装默认 `LOGIN_PROBE_ENABLED=true`、`PROBE_AUTO_INJECT=true`，自动接入独立探针。
-已有明确的 `false` 不会被升级覆盖；演示模式没有上游时不启用探针。
+启用探针再填写 `NEWAPI_UPSTREAM` 和 `LOGIN_PROBE_ENABLED=true`，重新执行安装器。
 在系统连接页保存配置后，同步重启相关进程：
 
 ```bash
 docker compose -f .yunlan.runtime.yaml restart
 ```
 
-Linux 安装器先规划现有入口，再启动探针，最后切换外层 Nginx 并验证入口 HTML 中的
-同源脚本、固定响应标记与实际代理对端信任。探针能启动不等于入口已接入；
-入口不明确、认证路径会绕过网关、代理配置不受支持或 CSP 禁止脚本时不打印部署成功。
-模型调用仍转发 NewAPI，调用 IP 仍以请求日志为准，SSE 不解析响应体。
-
-自动注入不改 NewAPI 源码、镜像、容器配置、数据库或项目目录。只调整外层入口，
-原始配置保存在本项目 `.runtime/probe-routing/`，状态保存在 `.yunlan.probe-routing.json`。
-切换失败自动恢复入口；管理菜单的停止操作先恢复入口，防止停掉网关后 NewAPI 返回 502。
-只运行 Compose 不包含这些接入或恢复步骤，正式管理使用 `install.sh --menu`。
-
-`PROBE_NGINX_CONF` 和 `PROBE_ENTRY_ORIGIN` 分别限定外层配置文件和公开入口，
-不向 NewAPI 项目写文件。探针使用单独的 `PROBE_NEWAPI_UPSTREAM` 直连原服务，
-避免公开域名经过探针后回环；自动信任仅限认证探测到的实际对端单 IP。
-安装器不放宽 CSP，也不会为验证生成虚假的登录或注册记录。
-
-入口支持可唯一识别的宿主机 Nginx 根代理，以及具备所需本地接口和元数据的宝塔专用反代项目。
-宝塔专用项目通过面板接口同步路由、生成配置与元数据；保留现有头、超时和自定义配置，
-只补充缺失的必要转发头。无法确认兼容的面板版本会在写入前退出。
-宝塔专用反代自动接入要求原代理直连 HTTP 上游；公开入口使用 HTTPS 不受此限制。
-嵌套条件、动态上游、会绕过采集的独立认证路由或被多个站点共享的待修改片段均不自动改写。
+启用探针前，必须已配置 NewAPI 上游。探针能启动不等于入口流量已接通：
+控制台 HTML、`/_siteadmin_probe/`、注册和认证路径需由实际入口反代到探针。
+模型调用路径继续转发 NewAPI，调用 IP 仍以请求日志为准。
+本编排不修改现有线上反向代理或 NewAPI 部署。
 
 新镜像统一以 UID/GID `10001` 访问数据卷。一次性 `initialize-data` 服务只为本项目
 三项数据卷和明确的 `data/ip-intelligence` 目录设置所有者，不删除已有内容。

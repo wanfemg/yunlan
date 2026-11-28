@@ -112,15 +112,9 @@ func loadProbeConfig(getenv func(string) string) (probeConfig, error) {
 		}
 	}
 	var err error
-	upstreamSetting := "PROBE_NEWAPI_UPSTREAM"
-	upstream := strings.TrimSpace(getenv(upstreamSetting))
-	if upstream == "" {
-		upstreamSetting = "NEWAPI_UPSTREAM"
-		upstream = strings.TrimSpace(getenv(upstreamSetting))
-	}
-	c.Upstream, err = parseOrigin(upstream)
+	c.Upstream, err = parseOrigin(strings.TrimSpace(getenv("NEWAPI_UPSTREAM")))
 	if err != nil {
-		return c, fmt.Errorf("%s: %w", upstreamSetting, err)
+		return c, fmt.Errorf("NEWAPI_UPSTREAM: %w", err)
 	}
 	c.Collector, err = parseOrigin(strings.TrimSpace(getenv("SITEADMIN_ORIGIN")))
 	if err != nil {
@@ -139,8 +133,8 @@ func loadProbeConfig(getenv func(string) string) (probeConfig, error) {
 	return c, nil
 }
 
-// Saved public origins retain site-admin precedence unless the probe has an
-// explicit direct transport origin. Other connection fields are never loaded.
+// A saved upstream uses the same precedence as site-admin. Other connection
+// fields, especially database credentials, are never part of probe config.
 func loadProbeStartupConfig() (probeConfig, error) {
 	settings := strings.TrimSpace(os.Getenv("SITEADMIN_CONFIG_FILE"))
 	if settings == "" {
@@ -321,10 +315,6 @@ func (p *loginProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.readiness(w, r)
 		return
 	}
-	if r.URL.Path == probePrefix+"peer" {
-		p.peer(w, r)
-		return
-	}
 	if r.URL.Path == probePrefix+"agent.js" && r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -457,35 +447,6 @@ func (p *loginProbe) readiness(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (p *loginProbe) peer(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	values := r.Header.Values("X-Siteadmin-Probe")
-	if len(values) != 1 || !hmac.Equal([]byte(values[0]), []byte(p.config.Secret)) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"authentication required"}`))
-		return
-	}
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"socket peer unavailable"}`))
-		return
-	}
-	address, err := netip.ParseAddr(host)
-	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"socket peer unavailable"}`))
-		return
-	}
-	address = address.Unmap().WithZone("")
-	_ = json.NewEncoder(w).Encode(map[string]any{"peer_ip": address.String(), "trusted_proxy": p.trusted(address)})
-}
-
 func (p *loginProbe) captureDevice(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
@@ -569,7 +530,6 @@ func readResponse(r *http.Response, limit int64) ([]byte, bool) {
 }
 
 func (p *loginProbe) observeResponse(r *http.Response) error {
-	r.Header.Set("X-Siteadmin-Probe", "active")
 	o, ok := r.Request.Context().Value(observationKey{}).(observation)
 	if !ok {
 		return nil

@@ -32,13 +32,6 @@ cd /opt/yunlan && bash install.sh --menu
 安装会验证常驻容器、网页、登录入口和正式模式的数据库连接，失败时显示阶段、
 全部容器状态与隐藏凭据后的日志，不会打印部署成功。
 
-Linux 正式安装默认启动登录注册探针并尝试自动接入现有入口。注入由独立网关完成，
-不修改 NewAPI 源码、镜像、容器配置或项目文件；只调整可识别的外层反向代理，
-保存原配置并在接入验证失败或通过管理菜单停止服务时恢复。
-入口存在歧义、配置不受支持或 CSP 禁止注入时明确停止，不会把“容器健康”当作“注入成功”。
-已有明确的 `LOGIN_PROBE_ENABLED=false` 或 `PROBE_AUTO_INJECT=false` 保持关闭。
-后台域名反代目标是 `127.0.0.1:18080`；`18081` 是 NewAPI 探针网关，不是后台页面端口。
-
 指定安装目录：
 
 ```bash
@@ -103,7 +96,7 @@ http://127.0.0.1:18080
 宝塔「从文件导入」填写安装目录内 `.yunlan.runtime.yaml` 的完整路径。
 查看日志和停止服务时使用相同 Compose 项目名 `yunlan`，不要加 `down -v` 删除数据卷。
 
-The Linux installer enables the independent login/registration probe and automatic ingress integration by default in live mode. Raw Compose still uses the `probe` profile; starting it alone does not connect the public entry. See the [integrated deployment guide](docs/integrated-deployment.md).
+The standard Compose setup starts the site admin and integrated finance service. The login/registration probe is an optional Compose profile. See the [integrated deployment guide](docs/integrated-deployment.md).
 
 The navigation has two separate log pages. 日志分析 aggregates per-model success, failures, and suspected empty responses from the NewAPI log database (or the main database when no separate log database is configured). 任务日志 reads asynchronous generation records from the main database's `tasks` table. For live mode, give the corresponding database accounts `SELECT` access to `logs` and `tasks`.
 
