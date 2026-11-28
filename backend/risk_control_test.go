@@ -123,12 +123,11 @@ func TestRiskWindowAndIdentityAreStrict(t *testing.T) {
 		{Source: "login", UserID: 101, OccurredAt: 101, Result: "pending"},
 		{Source: "login", UserID: 101, OccurredAt: 200, Result: "failure"},
 		{Source: "login", UserID: 0, OccurredAt: 150, ClaimedAccount: "101", Result: "failure"},
-		{Source: "registration", UserID: 101, OccurredAt: 150, Result: "success"},
 	}
 	result := evaluateRiskEvents(101, 100, 200, config, events)
 	if result.Features.LoginSuccesses != 1 || result.Features.LoginFailures != 0 ||
 		result.Features.PendingLogins != 1 || result.Features.NewBrowserLogins != 0 ||
-		result.Features.RegistrationSuccess != 1 || result.Score != 0 {
+		result.Score != 0 {
 		t.Fatalf("window, pending state or claimed identity was misinterpreted: %+v", result)
 	}
 }

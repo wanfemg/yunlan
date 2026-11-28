@@ -68,6 +68,7 @@ func (n *networkStore) loadMaintenance() {
 		if state.Settings.IntervalHours < 6 || state.Settings.IntervalHours > 720 {
 			state.Settings.IntervalHours = 24
 		}
+		state.Settings.AutoUpdate = true
 		if state.State == "running" || state.State == "queued" || state.State == "importing" {
 			state.State, state.LastError = "interrupted", "上次更新未完成，旧版本继续提供识别；点击更新重试。"
 		}
@@ -152,6 +153,7 @@ func (s *dashboardService) saveIPMaintenanceHTTP(c *gin.Context) {
 		c.JSON(400, gin.H{"success": false, "error": "维护设置格式无效。"})
 		return
 	}
+	settings.AutoUpdate = true
 	if err := validateMaintenanceSettings(settings); err != nil {
 		c.JSON(400, gin.H{"success": false, "error": err.Error()})
 		return

@@ -7,7 +7,7 @@ import { Button } from './components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card'
 
 type ReadinessState = 'missing' | 'configured' | 'unreachable' | 'ready' | 'demo'
-type ModuleID = 'finance' | 'probe' | 'ai' | 'newapi' | 'ip'
+type ModuleID = 'finance' | 'login_audit' | 'ai' | 'newapi' | 'ip'
 type ReadinessModule = {
   id: ModuleID
   state: ReadinessState
@@ -28,7 +28,7 @@ type ScopedError = RequestScope & { message: string }
 
 const modules = [
   { id: 'finance', title: '圈钱中心', icon: Wallet },
-  { id: 'probe', title: '登录注册探针', icon: RadioTower },
+  { id: 'login_audit', title: 'NewAPI 登录审计', icon: RadioTower },
   { id: 'ai', title: 'AI 辅助审核', icon: Bot },
   { id: 'newapi', title: 'NewAPI 管理桥接', icon: PlugZap },
   { id: 'ip', title: 'IP 情报', icon: Globe2 },
@@ -144,7 +144,7 @@ export default function SystemReadinessPanel({ tokenVersion, onUnauthorized, dis
         const state = financeDemo && value?.state === 'ready' ? 'demo' : value?.state
         const warnings = [...new Set([
           ...(value?.warnings ?? []),
-          ...(item.id === 'probe' && value ? ['探针服务就绪不代表登录流量已接入；仍需确认网关路由和真实登录、注册事件。'] : []),
+          ...(item.id === 'login_audit' && value ? ['读取 NewAPI 原生成功登录审计；失败尝试和稳定设备指纹不在原生记录范围内。'] : []),
           ...(financeDemo ? ['当前使用演示运行配置，财务检查结果不代表真实数据来源或通知投递已接通。'] : []),
         ])]
         const Icon = item.icon

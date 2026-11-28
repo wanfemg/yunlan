@@ -19,7 +19,7 @@ import { ScrollRegion } from './components/ScrollRegion'
 import { useToast } from './components/Toast'
 import './risk-ip-detail.css'
 
-type EventSource = 'api_call' | 'login' | 'registration'
+type EventSource = 'api_call' | 'login'
 type Identity = {
   id: number; username: string; display_name: string; email: string; status: number; role: number
   known: boolean; request_count: number; used_quota: number
@@ -66,7 +66,6 @@ type Snapshot = { key: string; sessionToken: string | null; data?: MonitorData; 
 const sources = [
   { id: 'api_call' as const, label: '调用 IP' },
   { id: 'login' as const, label: '登录 IP' },
-  { id: 'registration' as const, label: '注册 IP' },
 ]
 const periods = [['1h', '1 小时内'], ['6h', '6 小时内'], ['24h', '24 小时内'], ['3d', '近 3 天'], ['7d', '近 7 天']]
 const addressNames: Record<string, string> = {
@@ -85,7 +84,7 @@ function initialMonitorQuery() {
   const source = params.get('source')
   const period = params.get('period')
   return {
-    source: source === 'login' || source === 'registration' ? source : 'api_call' as EventSource,
+    source: source === 'login' ? source : 'api_call' as EventSource,
     period: periods.some(([value]) => value === period) ? period! : '24h',
     ip: (params.get('ip') ?? '').trim().slice(0, 255),
   }
@@ -233,7 +232,7 @@ export default function RiskIPMonitor({ tokenVersion = 0, onUnauthorized, onView
   const data = !UI_PREVIEW_ONLY ? current?.data : undefined
   const loading = !UI_PREVIEW_ONLY && !current
   const timezone = data?.timezone || 'Asia/Shanghai'
-  const sourceLabel = source === 'api_call' ? '调用' : source === 'login' ? '登录' : '注册'
+  const sourceLabel = source === 'api_call' ? '调用' : '登录'
   const rows = data?.multi_ip_users ?? []
   const tokens = data?.multi_ip_tokens ?? []
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)))
@@ -261,7 +260,7 @@ export default function RiskIPMonitor({ tokenVersion = 0, onUnauthorized, onView
 
   function viewUser(id: number, username?: string) {
     setDetail(null)
-    openUser(id, username)
+    openUser(id, username, source === 'login' ? 'login' : 'usage', data ? { start: data.window_start, end: data.window_end } : undefined)
   }
 
   function inspectIP(ip: string, userId?: number, tokenId?: number) {
@@ -350,7 +349,7 @@ export default function RiskIPMonitor({ tokenVersion = 0, onUnauthorized, onView
 
     <Card className="min-w-0">
       <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-lg"><Fingerprint className="h-5 w-5 text-violet-500" />{source === 'api_call' ? '调用出口关联' : '登录设备与账号关联'}</CardTitle>
-        <CardDescription>{source === 'api_call' ? 'API 调用只分析应用出口，不作为登录设备指纹。' : '只包含探针已确认关联的账号，BrowserID 是浏览器标识，不是硬件身份。'}</CardDescription>
+        <CardDescription>{source === 'api_call' ? 'API 调用只分析应用出口，不作为登录设备指纹。' : '账号关联来自 NewAPI 原生成功登录审计。稳定浏览器标识仅显示已有历史，不从 User-Agent 推断。'}</CardDescription>
       </CardHeader>
       <CardContent className="grid min-w-0 gap-6 p-4 md:grid-cols-2 sm:p-6">
         <div className="min-w-0 space-y-3">
@@ -371,9 +370,9 @@ export default function RiskIPMonitor({ tokenVersion = 0, onUnauthorized, onView
           </ScrollRegion>
         </div>
         {source !== 'api_call' && <div className="min-w-0 space-y-3 md:col-span-2">
-          <h3 className="flex items-center gap-2 text-sm font-semibold"><Fingerprint className="h-4 w-4 text-violet-500" />同浏览器标识多账号<Badge variant="secondary">{count(data?.totals.shared_devices)}</Badge></h3>
+          <h3 className="flex items-center gap-2 text-sm font-semibold"><Fingerprint className="h-4 w-4 text-violet-500" />历史同浏览器标识多账号<Badge variant="secondary">{count(data?.totals.shared_devices)}</Badge></h3>
           {data?.shared_devices.length ? <ScrollRegion label="同浏览器标识关联账号" size="md"><div className="grid min-w-0 gap-2 sm:grid-cols-2">{data.shared_devices.map(item => <button key={item.browser_id} type="button" onClick={() => openDetail({ kind: 'device', item })} className="flex min-w-0 items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-primary/5 active:bg-primary/10"><code className="min-w-0 truncate text-xs">{item.browser_id}</code><Badge variant="outline">{count(item.user_count)} 账号</Badge></button>)}</div></ScrollRegion>
-            : <p className="text-xs text-muted-foreground">{loading ? '正在读取浏览器标识...' : '未观测到同一浏览器标识关联多个已确认账号。'}</p>}
+            : <p className="text-xs text-muted-foreground">{loading ? '正在读取历史浏览器标识...' : '原生审计不提供稳定浏览器标识，当前没有相关历史记录。'}</p>}
         </div>}
       </CardContent>
     </Card>
@@ -409,7 +408,7 @@ export default function RiskIPMonitor({ tokenVersion = 0, onUnauthorized, onView
     </Card>}
 
     {data?.truncated && <Notice>关联列表每类最多展示前 {data.limit} 项；卡片总数仍按当前已采集窗口计算。缩小时间范围可查看更完整的关联列表。</Notice>}
-    <p className="text-xs leading-relaxed text-muted-foreground">此页显示出口关系与采集覆盖，不直接认定账号共享或令牌泄漏。未认证用户名尝试不归属于被填写的账号；登录与注册浏览器标识也不与 API 调用出口混算。</p>
+    <p className="text-xs leading-relaxed text-muted-foreground">此页显示出口关系与采集覆盖，不直接认定账号共享或令牌泄漏。未认证用户名尝试不归属于被填写的账号；登录客户端也不与 API 调用出口混算。</p>
 
     {detail && <AdminDialog wide title={detail.kind === 'user' ? `${detail.actor.user.display_name || detail.actor.user.username || `用户 #${detail.actor.user.id}`} · ${sourceLabel} IP 分布`
       : detail.kind === 'ip' ? `共享 IP · ${detail.item.ip}` : detail.kind === 'token' ? `令牌 #${detail.item.token_id} · 调用 IP` : '同浏览器标识关联'} onClose={() => setDetail(null)}>

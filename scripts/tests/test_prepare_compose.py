@@ -39,13 +39,12 @@ def rendered_compose():
                 "network_mode": "service:site-admin",
                 "depends_on": {"site-admin": {"condition": "service_healthy"}},
             },
-            "login-probe": {"profiles": ["probe"], "network_mode": "service:site-admin"},
         },
         "networks": {
             "default": {"name": "yunlan_default"},
             "yunlan_external_1": {"external": True, "name": "newapi_default"},
         },
-        "volumes": {"site-admin-data": {}, "finance-data": {}, "probe-data": {}},
+        "volumes": {"site-admin-data": {}, "finance-data": {}},
     }
 
 
@@ -61,7 +60,7 @@ class PrepareComposeTests(unittest.TestCase):
         self.environment.write_text("ADMIN_TOKEN=fixture-private-value\n", encoding="utf-8")
         self.source.write_text("services: {}\n", encoding="utf-8")
 
-    def invoke(self, document=None, result=None, exception=None, probe=False):
+    def invoke(self, document=None, result=None, exception=None):
         if result is None:
             result = subprocess.CompletedProcess(
                 ["docker"], 0, json.dumps(document or rendered_compose()), "",
@@ -74,12 +73,10 @@ class PrepareComposeTests(unittest.TestCase):
             contextlib.redirect_stderr(errors),
         ):
             arguments = ["--root", str(self.root)]
-            if probe:
-                arguments.append("--probe")
             code = preparation.main(arguments)
         return code, output.getvalue(), errors.getvalue(), run
 
-    def test_single_manifest_preserves_placeholders_profile_and_external_networks(self):
+    def test_single_manifest_preserves_placeholders_and_external_networks(self):
         overlay = {
             "services": {"site-admin": {"networks": ["default", "yunlan_external_1"]}},
             "networks": {"yunlan_external_1": {"external": True, "name": "newapi_default"}},
@@ -91,7 +88,6 @@ class PrepareComposeTests(unittest.TestCase):
         rendered = json.dumps(document, ensure_ascii=False, indent=2)
         code, output, errors, run = self.invoke(
             result=subprocess.CompletedProcess(["docker"], 0, rendered, ""),
-            probe=True,
         )
         self.assertEqual(code, 0, errors)
         self.assertEqual(output, str(self.target) + "\n")
@@ -99,10 +95,8 @@ class PrepareComposeTests(unittest.TestCase):
         expected = rendered_compose()
         expected["services"].pop("initialize-data")
         expected["services"]["site-admin"].pop("depends_on")
-        expected["services"]["login-probe"].pop("profiles")
         expected["services"]["site-admin"]["ports"] = [
             {"target": 18080, "published": "18080", "host_ip": "127.0.0.1", "protocol": "tcp"},
-            {"target": 18081, "published": "18081", "host_ip": "127.0.0.1", "protocol": "tcp"},
         ]
         self.assertEqual(
             self.target.read_text(encoding="utf-8"),
@@ -116,14 +110,14 @@ class PrepareComposeTests(unittest.TestCase):
         self.assertEqual(command, [
             "docker", "compose", "--project-name", "yunlan", "--project-directory",
             str(self.root), "--env-file", str(self.environment), "-f", str(self.source),
-            "-f", str(self.overlay), "--profile", "probe", "config",
+            "-f", str(self.overlay), "config",
             "--no-interpolate", "--format", "json",
         ])
         if os.name != "nt":
             self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
 
-    def test_disabled_probe_is_absent_from_runtime_service_set(self):
-        code, _output, errors, _run = self.invoke(probe=False)
+    def test_runtime_has_only_two_persistent_services(self):
+        code, _output, errors, _run = self.invoke()
         self.assertEqual(code, 0, errors)
         document = json.loads(self.target.read_text(encoding="utf-8"))
         self.assertEqual(set(document["services"]), {"site-admin", "finance"})
@@ -131,15 +125,14 @@ class PrepareComposeTests(unittest.TestCase):
     def test_runtime_ports_use_configured_typed_settings_without_expanding_secrets(self):
         self.environment.write_text(
             "ADMIN_TOKEN=fixture-private-value\nBIND_ADDRESS=0.0.0.0\nHOST_PORT=28080\n"
-            "PROBE_BIND_ADDRESS=::1\nPROBE_HOST_PORT=28081\n",
+            "PROBE_BIND_ADDRESS=invalid-legacy-value\nPROBE_HOST_PORT=invalid-legacy-value\n",
             encoding="utf-8",
         )
-        code, output, errors, _run = self.invoke(probe=True)
+        code, output, errors, _run = self.invoke()
         self.assertEqual(code, 0, errors)
         document = json.loads(self.target.read_text(encoding="utf-8"))
         self.assertEqual(document["services"]["site-admin"]["ports"], [
             {"target": 18080, "published": "28080", "host_ip": "0.0.0.0", "protocol": "tcp"},
-            {"target": 18081, "published": "28081", "host_ip": "::1", "protocol": "tcp"},
         ])
         self.assertIn("${MAIN_DB_DSN:-}", self.target.read_text(encoding="utf-8"))
         self.assertNotIn("fixture-private-value", output + errors + self.target.read_text(encoding="utf-8"))
@@ -151,9 +144,6 @@ class PrepareComposeTests(unittest.TestCase):
             ("HOST_PORT", "private-invalid-port"),
             ("HOST_PORT", "0"),
             ("HOST_PORT", "65536"),
-            ("PROBE_BIND_ADDRESS", "private-invalid-probe-address"),
-            ("PROBE_HOST_PORT", "-1"),
-            ("PROBE_HOST_PORT", "65536"),
         ):
             with self.subTest(key=key, value=value):
                 self.environment.write_text("ADMIN_TOKEN=fixture-private-value\n" + key + "=" + value + "\n",
@@ -164,21 +154,12 @@ class PrepareComposeTests(unittest.TestCase):
                 self.assertNotIn("private", errors)
                 self.assertEqual(self.target.read_text(encoding="utf-8"), "old manifest\n")
 
-    def test_enabled_probe_is_managed_without_a_profile_flag(self):
-        code, _output, errors, _run = self.invoke(probe=True)
-        self.assertEqual(code, 0, errors)
-        document = json.loads(self.target.read_text(encoding="utf-8"))
-        self.assertEqual(set(document["services"]), {
-            "site-admin", "finance", "login-probe",
-        })
-        self.assertNotIn("profiles", document["services"]["login-probe"])
-
     def test_runtime_removes_only_initialize_dependency_and_preserves_other_dependencies_and_volumes(self):
         document = rendered_compose()
         document["services"]["site-admin"]["depends_on"]["extra-service"] = {
             "condition": "service_started",
         }
-        code, _output, errors, _run = self.invoke(document=document, probe=True)
+        code, _output, errors, _run = self.invoke(document=document)
         self.assertEqual(code, 0, errors)
         saved = json.loads(self.target.read_text(encoding="utf-8"))
         self.assertNotIn("initialize-data", saved["services"])
@@ -201,7 +182,7 @@ class PrepareComposeTests(unittest.TestCase):
         document["services"]["finance"].update(command=None, entrypoint=None)
         document["services"]["site-admin"].update(command=[], entrypoint="")
         document["services"]["site-admin"]["environment"]["UNSET_VALUE"] = None
-        code, _output, errors, _run = self.invoke(document=document, probe=True)
+        code, _output, errors, _run = self.invoke(document=document)
         self.assertEqual(code, 0, errors)
         saved = json.loads(self.target.read_text(encoding="utf-8"))
         self.assertNotIn("command", saved["services"]["finance"])
@@ -255,7 +236,7 @@ class PrepareComposeTests(unittest.TestCase):
     def test_missing_service_and_invalid_json_cannot_replace_existing_manifest(self):
         self.target.write_text("old manifest\n", encoding="utf-8")
         incomplete = rendered_compose()
-        del incomplete["services"]["login-probe"]
+        del incomplete["services"]["finance"]
         for rendered in (json.dumps(incomplete), "private invalid json", "[]"):
             with self.subTest(rendered=rendered):
                 code, output, errors, _ = self.invoke(result=subprocess.CompletedProcess(
@@ -321,9 +302,9 @@ class PrepareComposeTests(unittest.TestCase):
                 self.assertEqual(output, "")
                 run.assert_not_called()
 
-    def test_non_list_profiles_are_rejected_without_traceback(self):
+    def test_removed_service_cannot_reenter_runtime_from_a_stale_source(self):
         document = rendered_compose()
-        document["services"]["login-probe"]["profiles"] = None
+        document["services"]["login-probe"] = {"network_mode": "service:site-admin"}
         code, output, errors, _run = self.invoke(document=document)
         self.assertEqual(code, 1)
         self.assertEqual(output, "")

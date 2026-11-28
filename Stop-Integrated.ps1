@@ -11,7 +11,6 @@ if (-not (Test-Path -LiteralPath $sessionPath -PathType Leaf)) {
 }
 $allowedEntries = @(
     (Join-Path $runtimeDir 'siteadmin-integrated.exe'),
-    (Join-Path $runtimeDir 'login-probe.exe'),
     (Join-Path $projectDir 'finance\run.py'),
     (Join-Path $projectDir 'frontend\node_modules\vite\bin\vite.js')
 )

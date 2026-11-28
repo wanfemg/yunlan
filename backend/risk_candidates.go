@@ -23,6 +23,7 @@ const (
 type riskCandidateRecord struct {
 	UserID            int64  `json:"user_id"`
 	WindowEnd         int64  `json:"window_end"`
+	WindowStart       int64  `json:"window_start"`
 	CreatedAt         int64  `json:"created_at"`
 	RuleVersion       int64  `json:"rule_version"`
 	Score             int    `json:"score"`
@@ -75,7 +76,7 @@ func (store *riskControlStore) recentRiskCandidateRecords(ctx context.Context, s
 		if err := json.Unmarshal(payload, &current); err != nil {
 			return false, errors.New("invalid saved risk assessment")
 		}
-		if current.UserID <= 0 || current.WindowEnd < since || current.WindowEnd > asOf {
+		if current.UserID <= 0 || current.WindowEnd < since || current.WindowEnd > asOf || current.WindowStart < store.service.logReadStart() {
 			return true, nil
 		}
 		if _, allowed := whitelist[current.UserID]; allowed {

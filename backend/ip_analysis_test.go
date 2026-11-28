@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 )
 
 func networkTestService() *dashboardService {
@@ -47,13 +48,13 @@ func addNetworkTestEvent(t *testing.T, store *networkStore, event networkEvent) 
 func TestNetworkEventsKeepAuthenticationAndCallsSeparate(t *testing.T) {
 	service := networkTestService()
 	store := newNetworkStore(service)
-	for _, source := range []string{networkSourceCall, networkSourceLogin, networkSourceRegistration} {
+	for _, source := range []string{networkSourceCall, networkSourceLogin} {
 		event := networkTestEvent("same-id", source, "::ffff:8.8.8.8", 42, 7)
 		event.BrowserID, event.SessionID = "browser", "session"
 		event.Device = map[string]string{"platform": "desktop"}
 		addNetworkTestEvent(t, store, event)
 	}
-	for _, source := range []string{networkSourceCall, networkSourceLogin, networkSourceRegistration} {
+	for _, source := range []string{networkSourceCall, networkSourceLogin} {
 		events, err := store.Events(context.Background(), source, 0, 0)
 		if err != nil || len(events) != 1 || events[0].Source != source || events[0].IP != "8.8.8.8" {
 			t.Fatalf("%s events = %#v, %v", source, events, err)
@@ -379,6 +380,9 @@ func (c *networkDBConn) QueryContext(_ context.Context, query string, args []dri
 		return nil, c.state.queryErr
 	}
 	events, meta, attrs := c.maps()
+	if query == "SELECT * FROM audit_logs WHERE 1=0" {
+		return nil, &mysql.MySQLError{Number: 1146}
+	}
 	if query == "SELECT * FROM logs WHERE 1=0" {
 		columns := c.state.columns
 		if columns == nil {
@@ -396,6 +400,15 @@ func (c *networkDBConn) QueryContext(_ context.Context, query string, args []dri
 		return &networkDBRows{columns: []string{"max"}, values: [][]driver.Value{{maximum}}}, nil
 	}
 	if strings.Contains(query, "FROM logs WHERE id>") {
+		if strings.Contains(query, "AND type=7") {
+			result := &networkDBRows{columns: []string{"id", "created_at", "user_id", "ip", "user_agent", "other", "event_id", "request_id"}}
+			for _, row := range c.state.logs {
+				if row.id > args[0].Value.(int64) && row.id <= args[1].Value.(int64) && row.kind == 7 {
+					result.values = append(result.values, []driver.Value{row.id, row.at, row.user, row.ip, "", row.other, "", row.request})
+				}
+			}
+			return result, nil
+		}
 		c.state.lastLogSelect = query
 		if c.state.columns != nil && strings.Contains(query, "COALESCE(request_id") {
 			hasRequestID := false
@@ -521,7 +534,7 @@ func TestNetworkCallImportPersistsCursorAndExcludesTaskSettlement(t *testing.T) 
 	if err != nil || status["imported"] != 0 {
 		t.Fatalf("restart import = %#v, %v", status, err)
 	}
-	events, err := restarted.Snapshot(context.Background())
+	events, err := restarted.Events(context.Background(), networkSourceCall, 0, 0)
 	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
 	if err != nil || len(events) != 2 || events[0].Result != "success" || events[1].Result != "failure" {
 		t.Fatalf("persisted events = %#v, %v", events, err)
@@ -615,7 +628,7 @@ func TestNetworkRegionalGroupingUsesCountryRegionAndCityIdentity(t *testing.T) {
 	}
 }
 
-func TestNetworkProbeCoverageIsUnknownUntilIndependentlyMeasured(t *testing.T) {
+func TestNetworkLoginCoverageIsUnknownUntilIndependentlyMeasured(t *testing.T) {
 	service := networkTestService()
 	service.config.NetworkHistoryComplete = true
 	store := newNetworkStore(service)
@@ -626,8 +639,8 @@ func TestNetworkProbeCoverageIsUnknownUntilIndependentlyMeasured(t *testing.T) {
 	sources := data.Metadata["event_sources"].(map[string]map[string]any)
 	if sources[networkSourceLogin]["status"] != "not_observed" ||
 		sources[networkSourceLogin]["coverage"] != nil ||
-		data.Metadata["probe_history_complete"] != false || data.Completeness != "no_observed_events" {
-		t.Fatalf("unobserved probe source reported complete: %#v", data)
+		data.Completeness != "no_observed_events" {
+		t.Fatalf("unobserved login source reported complete: %#v", data)
 	}
 	event := networkTestEvent("failure", networkSourceLogin, "8.8.8.8", 0, 0)
 	event.Result, event.ClaimedAccount = "failure", "claimed"
@@ -641,18 +654,18 @@ func TestNetworkProbeCoverageIsUnknownUntilIndependentlyMeasured(t *testing.T) {
 func TestNetworkFindEventUsesSourceNamespaceAndReturnsIndependentData(t *testing.T) {
 	store := newNetworkStore(networkTestService())
 	event := networkTestEvent("shared-id", networkSourceLogin, "8.8.8.8", 1, 0)
-	event.Metadata = map[string]string{"probe_body_digest": "body-digest"}
+	event.Metadata = map[string]string{"source_digest": "body-digest"}
 	addNetworkTestEvent(t, store, event)
 	found, exists, err := store.FindEvent(context.Background(), networkSourceLogin, event.ID)
-	if err != nil || !exists || found.Metadata["probe_body_digest"] != "body-digest" {
-		t.Fatalf("find probe event = %#v, %v, %v", found, exists, err)
+	if err != nil || !exists || found.Metadata["source_digest"] != "body-digest" {
+		t.Fatalf("find source event = %#v, %v, %v", found, exists, err)
 	}
-	found.Metadata["probe_body_digest"] = "changed-by-caller"
+	found.Metadata["source_digest"] = "changed-by-caller"
 	reloaded, exists, err := store.FindEvent(context.Background(), networkSourceLogin, event.ID)
-	if err != nil || !exists || reloaded.Metadata["probe_body_digest"] != "body-digest" {
-		t.Fatal("caller mutated stored probe identity")
+	if err != nil || !exists || reloaded.Metadata["source_digest"] != "body-digest" {
+		t.Fatal("caller mutated stored event identity")
 	}
-	if _, exists, err := store.FindEvent(context.Background(), networkSourceRegistration, event.ID); err != nil || exists {
+	if _, exists, err := store.FindEvent(context.Background(), networkSourceCall, event.ID); err != nil || exists {
 		t.Fatal("find matched a different event source")
 	}
 }

@@ -23,13 +23,12 @@ import (
 )
 
 const (
-	networkSourceCall         = "api_call"
-	networkSourceLogin        = "login"
-	networkSourceRegistration = "registration"
+	networkSourceCall  = "api_call"
+	networkSourceLogin = "login"
 )
 
-// Authentication events are supplied by the authenticated probe collector.
-// Call events are imported exclusively from NewAPI's usage log.
+// Successful logins are imported from native NewAPI audit sources. Historical
+// observations retain their original identity; calls stay separate from auth.
 type networkEvent struct {
 	ID             string            `json:"id"`
 	Source         string            `json:"source"`
@@ -94,6 +93,7 @@ type networkStore struct {
 	maintenance      networkMaintenance
 	attributeMu      sync.Mutex
 	attributeAudit   []networkAttributeAudit
+	loginAudit       nativeLoginAuditRuntime
 }
 
 func newNetworkStore(service *dashboardService) *networkStore {
@@ -113,7 +113,7 @@ func (n *networkStore) clock() time.Time {
 }
 
 func validNetworkSource(source string) bool {
-	return source == networkSourceCall || source == networkSourceLogin || source == networkSourceRegistration
+	return source == networkSourceCall || source == networkSourceLogin
 }
 
 func (n *networkStore) ensure(ctx context.Context) error {
@@ -332,8 +332,12 @@ func (n *networkStore) Events(ctx context.Context, source string, start, end int
 	if source != "" && !validNetworkSource(source) {
 		return nil, errors.New("invalid network event source")
 	}
-	if start < 0 || end < 0 || (end != 0 && end <= start) {
+	if start < 0 || end < 0 || (end != 0 && end <= start && !(end == start && n.service.logReadStart() >= end)) {
 		return nil, errors.New("invalid network event window")
+	}
+	start, end = n.service.clampLogWindow(start, end)
+	if end > 0 && start == end {
+		return []networkEvent{}, nil
 	}
 	if err := n.ensure(ctx); err != nil {
 		return nil, err
@@ -343,7 +347,7 @@ func (n *networkStore) Events(ctx context.Context, source string, start, end int
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		for _, event := range n.events {
-			if (source == "" || event.Source == source) && event.OccurredAt >= start && (end == 0 || event.OccurredAt < end) {
+			if validNetworkSource(event.Source) && (source == "" || event.Source == source) && event.OccurredAt >= start && (end == 0 || event.OccurredAt < end) {
 				payload, _ := json.Marshal(event)
 				var clone networkEvent
 				_ = json.Unmarshal(payload, &clone)
@@ -352,6 +356,9 @@ func (n *networkStore) Events(ctx context.Context, source string, start, end int
 		}
 	} else {
 		where, args := " WHERE occurred_at >= ?", []any{start}
+		if source == "" {
+			where += " AND source IN ('api_call','login')"
+		}
 		if source != "" {
 			where += " AND source=?"
 			args = append(args, source)
@@ -374,7 +381,9 @@ func (n *networkStore) Events(ctx context.Context, source string, start, end int
 			if err := json.Unmarshal([]byte(payload), &event); err != nil {
 				return nil, errors.New("stored network event is invalid")
 			}
-			items = append(items, event)
+			if validNetworkSource(event.Source) {
+				items = append(items, event)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -455,15 +464,22 @@ func (n *networkStore) Metadata(ctx context.Context) (map[string]any, error) {
 			return nil, errors.New("stored call capabilities are invalid")
 		}
 	}
-	observed := map[string]int64{networkSourceCall: 0, networkSourceLogin: 0, networkSourceRegistration: 0}
+	observed := map[string]int64{networkSourceCall: 0, networkSourceLogin: 0}
 	if n.service.config.Mode == "demo" {
 		n.mu.Lock()
 		for _, event := range n.events {
-			observed[event.Source]++
+			if validNetworkSource(event.Source) && event.OccurredAt >= n.service.logReadStart() {
+				observed[event.Source]++
+			}
 		}
 		n.mu.Unlock()
 	} else {
-		rows, err := n.service.management.query(ctx, "SELECT source,COUNT(*) FROM siteadmin_network_events GROUP BY source")
+		query, args := "SELECT source,COUNT(*) FROM siteadmin_network_events", []any{}
+		if floor := n.service.logReadStart(); floor > 0 {
+			query += " WHERE occurred_at>=?"
+			args = append(args, floor)
+		}
+		rows, err := n.service.management.query(ctx, query+" GROUP BY source", args...)
 		if err != nil {
 			return nil, err
 		}
@@ -474,7 +490,9 @@ func (n *networkStore) Metadata(ctx context.Context) (map[string]any, error) {
 				_ = rows.Close()
 				return nil, err
 			}
-			observed[source] = count
+			if validNetworkSource(source) {
+				observed[source] = count
+			}
 		}
 		readErr, closeErr := rows.Err(), rows.Close()
 		if err := errors.Join(readErr, closeErr); err != nil {
@@ -495,9 +513,11 @@ func (n *networkStore) Metadata(ctx context.Context) (map[string]any, error) {
 	}
 	return map[string]any{
 		"call_cursor": cursor, "last_call_sync": lastSync, "first_call_import": firstImport,
-		"history_complete": n.service.config.NetworkHistoryComplete && retentionCutoff == "",
+		"history_complete": n.service.config.NetworkHistoryComplete && retentionCutoff == "" && n.service.logReadStart() == 0,
 		"retention_cutoff": retentionCutoff,
-		"history_scope":    "api_call_only", "probe_history_complete": false, "event_sources": sources,
+		"history_scope":    "api_call_only", "event_sources": sources,
+		"login_audit":              n.nativeLoginAuditStatus(),
+		"log_read_start":           n.service.logReadStart(),
 		"call_source_capabilities": capabilities,
 		"sample_mode":              "none", "aggregation_version": 1,
 		"history_note": "Completeness refers to retained/imported events; removed source logs cannot be reconstructed.",
@@ -521,6 +541,10 @@ func networkTaskSettlement(other string) bool {
 }
 
 func (n *networkStore) saveCallBatch(ctx context.Context, events []networkEvent, cursor int64) error {
+	return n.saveNetworkBatch(ctx, events, "call_cursor", cursor)
+}
+
+func (n *networkStore) saveNetworkBatch(ctx context.Context, events []networkEvent, cursorName string, cursor int64) error {
 	db := n.service.management
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -598,7 +622,7 @@ func (n *networkStore) saveCallBatch(ctx context.Context, events []networkEvent,
 	} else {
 		query += " ON DUPLICATE KEY UPDATE payload=CAST(GREATEST(CAST(payload AS UNSIGNED),CAST(VALUES(payload) AS UNSIGNED)) AS CHAR)"
 	}
-	if _, err := tx.ExecContext(ctx, bindQuery(db.driver, query), "call_cursor", strconv.FormatInt(cursor, 10)); err != nil {
+	if _, err := tx.ExecContext(ctx, bindQuery(db.driver, query), cursorName, strconv.FormatInt(cursor, 10)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -632,6 +656,11 @@ func (n *networkStore) syncCallsProgress(ctx context.Context, progress func(map[
 	}
 	if n.service.logs.db == nil {
 		return result, errors.New("usage log database is not configured")
+	}
+	loginAudit, err := n.syncNativeLoginAudit(ctx, false)
+	result["login_audit"] = loginAudit
+	if err != nil {
+		return result, err
 	}
 	schema, err := n.service.logs.query(ctx, "SELECT * FROM logs WHERE 1=0")
 	if err != nil {
@@ -712,7 +741,12 @@ func (n *networkStore) syncCallsProgress(ctx context.Context, progress func(map[
 	}
 	imported, skipped, skippedRetention := 0, 0, 0
 	for {
-		rows, err := n.service.logs.query(ctx, callSelect, cursor, watermark)
+		selected, args := callSelect, []any{cursor, watermark}
+		if floor := n.service.logReadStart(); floor > 0 {
+			selected = strings.Replace(selected, "AND type IN", "AND created_at>=? AND type IN", 1)
+			args = append(args, floor)
+		}
+		rows, err := n.service.logs.query(ctx, selected, args...)
 		if err != nil {
 			return result, fmt.Errorf("read usage logs for network import: %w", err)
 		}
@@ -736,7 +770,7 @@ func (n *networkStore) syncCallsProgress(ctx context.Context, progress func(map[
 		}
 		events := make([]networkEvent, 0, len(batch))
 		for _, row := range batch {
-			if retentionCutoff > 0 && row.at < retentionCutoff {
+			if row.at < max(retentionCutoff, n.service.logReadStart()) {
 				skippedRetention++
 			} else if networkTaskSettlement(row.other) {
 				skipped++
@@ -779,7 +813,7 @@ func (n *networkStore) syncCallsProgress(ctx context.Context, progress func(map[
 			if err := n.setMeta(ctx, "last_call_sync", strconv.FormatInt(n.clock().Unix(), 10)); err != nil {
 				return result, err
 			}
-			result["complete"] = true
+			result["complete"] = loginAudit.State != "available" || loginAudit.Complete
 			if progress != nil {
 				progress(result)
 			}
@@ -1266,9 +1300,11 @@ func (n *networkStore) Analyze(ctx context.Context, source string, start, end in
 		Timezone: n.service.config.Timezone, SampleMode: "none", Completeness: "retained_events",
 		Warnings: []string{}, Enrichment: map[string]networkIPInfo{},
 	}
-	if !validNetworkSource(source) || start < 0 || end <= start {
+	if !validNetworkSource(source) || start < 0 || end <= start && !(end == start && n.service.logReadStart() >= end) {
 		return result, errors.New("a single valid source and time window are required")
 	}
+	start, end = n.service.clampLogWindow(start, end)
+	result.Start, result.End = start, end
 	var err error
 	result.Metadata, err = n.Metadata(ctx)
 	if err != nil {
@@ -1469,7 +1505,7 @@ func (n *networkStore) Analyze(ctx context.Context, source string, start, end in
 	}
 	if source != networkSourceCall && result.Summary.Events == 0 {
 		result.Completeness = "no_observed_events"
-		result.Warnings = append(result.Warnings, "No probe events were observed in this window; this does not prove there were no authentication events.")
+		result.Warnings = append(result.Warnings, "No native login audit events were observed in this window; this does not prove there were no logins.")
 	}
 	return result, nil
 }
@@ -1499,7 +1535,7 @@ func registerIPAnalysisRoutes(router *gin.Engine, service *dashboardService, adm
 func networkHTTPWindow(c *gin.Context, now time.Time) (string, int64, int64, error) {
 	source := c.DefaultQuery("source", networkSourceCall)
 	if !validNetworkSource(source) {
-		return "", 0, 0, errors.New("source must be api_call, login or registration")
+		return "", 0, 0, errors.New("source must be api_call or login")
 	}
 	durations := map[string]int64{"1h": 3600, "3h": 10800, "6h": 21600, "12h": 43200, "24h": 86400, "3d": 259200, "7d": 604800, "30d": 2592000, "90d": 7776000}
 	duration, exists := durations[c.DefaultQuery("period", "7d")]

@@ -48,15 +48,13 @@ def validate_document(document, overlay):
     services = document.get("services")
     if not isinstance(services, dict):
         raise PreparationError("生成的编排缺少必要服务。")
-    for name in ("initialize-data", "site-admin", "finance", "login-probe"):
+    for name in ("initialize-data", "site-admin", "finance"):
         if not isinstance(services.get(name), dict):
-            raise PreparationError("生成的编排缺少后台、财务或登录探针服务。")
-    profiles = services["login-probe"].get("profiles")
-    if not isinstance(profiles, list) or "probe" not in profiles:
-        raise PreparationError("生成的编排未保留登录探针的独立启用设置。")
-    for name in ("finance", "login-probe"):
-        if services[name].get("network_mode") != "service:site-admin":
-            raise PreparationError("生成的编排未保留服务网络共享设置。")
+            raise PreparationError("生成的编排缺少初始化、后台或财务服务。")
+    if "login-probe" in services:
+        raise PreparationError("编排仍包含已移除的登录探针服务，请先更新完整项目。")
+    if services["finance"].get("network_mode") != "service:site-admin":
+        raise PreparationError("生成的编排未保留财务服务网络共享设置。")
     if not overlay:
         return
     networks = document.get("networks", {})
@@ -87,10 +85,7 @@ def atomic_save(path, content):
 def runtime_ports(environment):
     _lines, values = configuration_helper().read_env(environment)
     ports = []
-    for bind_key, port_key, target in (
-        ("BIND_ADDRESS", "HOST_PORT", 18080),
-        ("PROBE_BIND_ADDRESS", "PROBE_HOST_PORT", 18081),
-    ):
+    for bind_key, port_key, target in (("BIND_ADDRESS", "HOST_PORT", 18080),):
         bind = values.get(bind_key) or "127.0.0.1"
         published = values.get(port_key) or str(target)
         try:
@@ -106,7 +101,7 @@ def runtime_ports(environment):
     return ports
 
 
-def prepare(root, probe=False):
+def prepare(root):
     if root.is_symlink() or not root.is_dir():
         raise PreparationError("安装目录必须是实际存在的普通目录。")
     root = root.resolve()
@@ -134,7 +129,7 @@ def prepare(root, probe=False):
     ]
     if has_overlay:
         command.extend(("-f", str(overlay_path)))
-    command.extend(("--profile", "probe", "config", "--no-interpolate", "--format", "json"))
+    command.extend(("config", "--no-interpolate", "--format", "json"))
     try:
         result = subprocess.run(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -162,10 +157,6 @@ def prepare(root, probe=False):
         if not dependencies:
             document["services"]["site-admin"].pop("depends_on")
     document["services"]["site-admin"]["ports"] = ports
-    if probe:
-        document["services"]["login-probe"].pop("profiles", None)
-    else:
-        document["services"].pop("login-probe")
     # Older Compose emits null defaults which its own YAML reader rejects.
     for service in document["services"].values():
         for key in ("command", "entrypoint"):
@@ -190,9 +181,8 @@ def main(arguments=None):
     try:
         parser = PreparationParser(add_help=False)
         parser.add_argument("--root", type=Path, required=True)
-        parser.add_argument("--probe", action="store_true")
         options = parser.parse_args(arguments)
-        target = prepare(options.root, probe=options.probe)
+        target = prepare(options.root)
         print(target)
         return 0
     except PreparationError as error:

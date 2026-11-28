@@ -89,7 +89,7 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 		}
 		kind, key := "", ""
 		switch event.Source {
-		case networkSourceLogin, networkSourceRegistration:
+		case networkSourceLogin:
 			if event.Result == "success" && event.BrowserID != "" {
 				kind, key = "shared_verified_browser_id", event.BrowserID
 			}
@@ -181,8 +181,8 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 		item := riskRelatedEvidence{
 			Type: group.kind, Key: group.key, UserIDs: ids, TotalUsers: len(group.users),
 			Truncated: len(group.users) > memberLimit, FirstSeen: group.firstSeen, LastSeen: group.last,
-			Source: "login_registration", Strength: "high",
-			Description: "同一已验证 BrowserID 成功登录或注册多个账号；仅说明浏览器关联，不证明同一自然人。",
+			Source: "login_history", Strength: "high",
+			Description: "历史同一已验证 BrowserID 成功登录多个账号；仅说明浏览器关联，不证明同一自然人。",
 		}
 		if group.kind == "shared_token" {
 			item.Source, item.Strength = networkSourceCall, "medium"
@@ -196,7 +196,7 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 	}
 	if hits["shared_verified_browser_id"] {
 		assessment.Findings = append(assessment.Findings, riskFinding{
-			ID: "shared_verified_browser_accounts", Source: "login_registration", Score: 45,
+			ID: "shared_verified_browser_accounts", Source: "login_history", Score: 45,
 			Description: "成功认证的同一浏览器标识关联账号数达到阈值；存在共享浏览器等解释，仅进入人工复核。",
 		})
 	}

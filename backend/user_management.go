@@ -584,43 +584,6 @@ func (s *dashboardService) readManagedUsers(ctx context.Context, userID int64, u
 	return users, nil
 }
 
-// A registration response may omit its new user ID. A narrow server timestamp
-// match avoids assigning delayed events to an account that reused the username.
-func (s *dashboardService) correlateProbeRegistration(ctx context.Context, event networkEvent) (networkEvent, error) {
-	if event.Source != "registration" || event.Result != "success" || event.UserID != 0 {
-		return event, nil
-	}
-	metadata := make(map[string]string, len(event.Metadata)+2)
-	for key, value := range event.Metadata {
-		metadata[key] = value
-	}
-	event.Metadata = metadata
-	event.Metadata["identity_status"] = "uncorrelated"
-	delete(event.Metadata, "identity_basis")
-	if event.ClaimedAccount == "" || !validLogFilter(event.ClaimedAccount, 128) || event.OccurredAt <= 0 {
-		return event, nil
-	}
-	now := userClock(s).Unix()
-	if event.OccurredAt < now-120 || event.OccurredAt > now+5 {
-		return event, nil
-	}
-	users, err := s.readManagedUsers(ctx, 0, event.ClaimedAccount)
-	if err != nil {
-		return event, err
-	}
-	if len(users) != 1 {
-		return event, nil
-	}
-	user := users[0]
-	if !user.CreatedAtKnown || user.CreatedAt <= 0 || user.CreatedAt < event.OccurredAt-120 || user.CreatedAt > event.OccurredAt+5 {
-		return event, nil
-	}
-	event.UserID = user.ID
-	event.Metadata["identity_status"] = "database_time_correlated"
-	event.Metadata["identity_basis"] = "username+created_at"
-	return event, nil
-}
-
 func (s *dashboardService) managedUser(ctx context.Context, userID int64) (managedUserRecord, error) {
 	if userID < 1 {
 		return managedUserRecord{}, &managedUserError{http.StatusBadRequest, "user ID must be positive"}

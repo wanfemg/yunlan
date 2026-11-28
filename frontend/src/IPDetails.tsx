@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import {
   ArrowLeft, ArrowUpRight, CheckCircle2, ChevronLeft, ChevronRight, Clock3,
   Copy, Fingerprint, Globe, KeyRound, Loader2, LogIn, Network, RefreshCw,
-  ShieldCheck, UserPlus, Users, X,
+  ShieldCheck, Users, X,
 } from 'lucide-react'
 import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { AdminDialog, EmptyState, Notice } from './ModuleUI'
@@ -74,13 +74,12 @@ type IPDetailsData = {
 }
 type DetailTarget =
   | { kind: 'ip'; value: IPDetailsTarget }
-  | { kind: 'user'; id: number; username?: string; tab?: UserDetailTab }
+  | { kind: 'user'; id: number; username?: string; tab?: UserDetailTab; range?: { start: number; end: number } }
   | { kind: 'token'; id: number; name?: string; period?: string; range?: { start: number; end: number } }
 
 const sources = [
   { id: 'api_call' as const, label: '调用 IP', icon: Globe },
   { id: 'login' as const, label: '登录 IP', icon: LogIn },
-  { id: 'registration' as const, label: '注册 IP', icon: UserPlus },
 ]
 const windows = [
   ['1h', '近 1 小时'], ['3h', '近 3 小时'], ['6h', '近 6 小时'], ['12h', '近 12 小时'],
@@ -152,7 +151,7 @@ export function IPDetailsProvider({ children, tokenVersion, quotaPerUnit, onUnau
   }), [])
   const actions = useMemo<IPDetailsActions>(() => ({
     openIP: target => { if (target.ip.trim()) push({ kind: 'ip', value: { ...target, ip: target.ip.trim() } }) },
-    openUser: (id, username, tab) => { if (Number.isSafeInteger(id) && id > 0) push({ kind: 'user', id, username, tab }) },
+    openUser: (id, username, tab, range) => { if (Number.isSafeInteger(id) && id > 0) push({ kind: 'user', id, username, tab, range }) },
     openToken: (id, name, period, range) => { if (Number.isSafeInteger(id) && id > 0) push({ kind: 'token', id, name, period, range }) },
   }), [push])
   const handleTokenError = useCallback((error: unknown) => {
@@ -168,7 +167,7 @@ export function IPDetailsProvider({ children, tokenVersion, quotaPerUnit, onUnau
       onUnauthorized={onUnauthorized} onClose={close} canGoBack={stack.length > 1} onRemember={updateIPTarget} />}
     {active?.kind === 'user' && <AdminDialog title={`用户详情 · ${active.username || `#${active.id}`}`} wide onClose={close}>
       {stack.length > 1 && <Button type="button" variant="ghost" size="sm" onClick={close} className="mb-3 gap-2"><ArrowLeft className="h-4 w-4" />返回上一层</Button>}
-      <Suspense fallback={loading}><UserCard userId={active.id} username={active.username} initialTab={active.tab}
+      <Suspense fallback={loading}><UserCard userId={active.id} username={active.username} initialTab={active.tab} observationRange={active.range}
         tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} /></Suspense>
     </AdminDialog>}
     {active?.kind === 'token' && <Suspense fallback={<AdminDialog title="令牌分析" onClose={close}>{loading}</AdminDialog>}>
@@ -263,7 +262,10 @@ function IPDetailsDialog({ target, tokenVersion, onUnauthorized, onClose, canGoB
     onRemember({ ...target, source, period, userId, tokenId,
       start: data?.window_start ?? fixedWindow?.start, end: data?.window_end ?? fixedWindow?.end, view, page })
   }
-  function viewUser(id: number, username?: string, tab?: UserDetailTab) { remember(); openUser(id, username, tab) }
+  function viewUser(id: number, username?: string, tab?: UserDetailTab) {
+    remember()
+    openUser(id, username, tab, data ? { start: data.window_start, end: data.window_end } : fixedWindow ?? undefined)
+  }
   function viewToken(id: number, name?: string) {
     remember()
     openToken(id, name, period, data ? { start: data.window_start, end: data.window_end } : fixedWindow ?? undefined)

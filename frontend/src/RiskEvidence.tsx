@@ -6,6 +6,7 @@ import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Select } from './components/ui/select'
 import { UserIdentityButton } from './components/UserIdentityButton'
+import { useIPDetails } from './IPDetailsContext'
 
 export type RiskReviewRules = {
   related_accounts_enabled: boolean
@@ -57,21 +58,22 @@ export const reviewLabels: Record<ManualRiskReview['status'], string> = {
   pending: '待复核', confirmed: '已核实', false_positive: '误报', watching: '待观察',
 }
 
-export function RiskRelatedEvidence({ evidence, truncated, onViewUser }: {
+export function RiskRelatedEvidence({ evidence, truncated, onViewUser, range }: {
   evidence?: RelatedRiskEvidence[]
   truncated?: boolean
   onViewUser?: (id: number) => void
+  range?: { start: number; end: number }
 }) {
+  const { openUser, openToken } = useIPDetails()
   return <section className="rc-related-evidence space-y-3">
     <div className="flex items-center gap-2 text-sm font-semibold"><UsersRound className="h-4 w-4 text-primary" />关联账号证据<Badge variant="secondary">{evidence?.length ?? 0}</Badge></div>
     {evidence?.length ? <div className="grid gap-3">{evidence.map(item => <article key={`${item.type}:${item.key}`} className="rounded-xl border bg-muted/10 p-4">
       <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{item.type === 'shared_verified_browser_id' ? '同浏览器成功认证' : '共享调用令牌'}</strong><Badge variant="outline">{item.strength === 'high' ? '强关联线索' : '辅助线索'}</Badge><span className="ml-auto text-xs text-muted-foreground">{item.total_users} 个账号</span></div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{item.description}</p>
-      <div className="mt-3 flex flex-wrap gap-1.5">{item.user_ids.map(id => onViewUser
-        ? <UserIdentityButton key={id} userId={id} compact onClick={() => onViewUser(id)} />
-        : <Badge key={id} variant="secondary">账号 #{id}</Badge>)}</div>
+      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>{item.source === 'api_call' ? 'API 调用' : '历史成功登录'}</span><span>{new Date(item.first_seen * 1000).toLocaleString('zh-CN')} 至 {new Date(item.last_seen * 1000).toLocaleString('zh-CN')}</span>{item.type === 'shared_token' && /^[1-9][0-9]*$/.test(item.key) && <button className="ip-inline-button font-mono" type="button" onClick={() => openToken(Number(item.key), undefined, 'custom', range)}>令牌 #{item.key}</button>}</p>
+      <div className="mt-3 flex flex-wrap gap-1.5">{item.user_ids.map(id => <UserIdentityButton key={id} userId={id} compact onClick={() => range || !onViewUser ? openUser(id, undefined, 'login', range) : onViewUser(id)} />)}</div>
       {item.truncated && <p className="mt-2 text-xs text-amber-600">显示其中 {item.user_ids.length} 个账号，总人数为完整统计。</p>}
-    </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前窗口未观测到同浏览器成功认证或共享令牌关联；缺少探针和历史记录时不能据此认定安全。</p>}
+    </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前窗口未观测到历史同浏览器认证或共享令牌关联；缺少相关历史时不能据此认定安全，原生 User-Agent 不作为设备标识。</p>}
     {truncated && <Notice kind="warning">关联组达到展示上限，规则计算使用全部关联组。</Notice>}
   </section>
 }

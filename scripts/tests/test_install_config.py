@@ -59,6 +59,7 @@ class InstallConfigurationTests(unittest.TestCase):
         self.assertEqual(saved["HOST_PORT"], "18080")
         self.assertTrue(saved["ADMIN_TOKEN"])
         self.assertTrue(saved["FINANCE_PROXY_SECRET"])
+        self.assertFalse(installer.DEPRECATED_PROBE_KEYS & saved.keys())
 
     def test_fresh_live_configuration_without_tty_keeps_explicit_access_settings(self):
         self.assertEqual(self.configure({
@@ -75,7 +76,6 @@ class InstallConfigurationTests(unittest.TestCase):
         images = {
             "YUNLAN_IMAGE": "example.invalid/site-admin:v1",
             "YUNLAN_FINANCE_IMAGE": "example.invalid/finance:v1",
-            "YUNLAN_PROBE_IMAGE": "example.invalid/probe:v1",
         }
         self.assertEqual(self.configure({
             "MAIN_DB_DSN": "postgres://test:dummy@db:5432/newapi",
@@ -85,6 +85,38 @@ class InstallConfigurationTests(unittest.TestCase):
         _, saved = installer.read_env(self.root / ".env")
         for key, image in images.items():
             self.assertEqual(saved[key], image)
+
+    def test_successful_upgrade_removes_only_known_obsolete_probe_keys(self):
+        original = (
+            "# existing config comment\nAPP_MODE=live\nMAIN_DB_DRIVER=postgres\n"
+            "MAIN_DB_DSN=postgres://test:dummy@db:5432/newapi\nNEWAPI_UPSTREAM=http://new-api:3000\n"
+            "ADMIN_TOKEN=keep-existing-admin\nFINANCE_PROXY_SECRET=keep-existing-finance\n"
+            "CUSTOM_SETTING=keep-custom-value\n"
+        )
+        path = self.root / ".env"
+        path.write_text(original + "".join(key + "=old-probe-value\n"
+                                         for key in sorted(installer.DEPRECATED_PROBE_KEYS)),
+                        encoding="utf-8")
+        self.assertEqual(self.configure({"YUNLAN_PROBE_IMAGE": "ignored-probe-image",
+                                         "PROBE_SHARED_SECRET": "ignored-probe-secret"}), 0)
+        content = path.read_text(encoding="utf-8")
+        _, saved = installer.read_env(path)
+        self.assertFalse(installer.DEPRECATED_PROBE_KEYS & saved.keys())
+        self.assertIn("# existing config comment", content)
+        self.assertEqual(saved["CUSTOM_SETTING"], "keep-custom-value")
+        self.assertEqual(saved["ADMIN_TOKEN"], "keep-existing-admin")
+        self.assertEqual(saved["FINANCE_PROXY_SECRET"], "keep-existing-finance")
+
+    def test_invalid_upgrade_retains_deprecated_keys_until_validation_succeeds(self):
+        path = self.root / ".env"
+        original = (
+            "APP_MODE=live\nMAIN_DB_DRIVER=postgres\nMAIN_DB_DSN=invalid-database\n"
+            "NEWAPI_UPSTREAM=http://new-api:3000\nPROBE_SHARED_SECRET=old-private-probe-value\n"
+        )
+        path.write_text(original, encoding="utf-8")
+        with self.assertRaises(installer.InstallError):
+            self.configure()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_missing_required_database_without_tty_still_stops(self):
         with self.assertRaisesRegex(installer.InstallError, "--non-interactive"):

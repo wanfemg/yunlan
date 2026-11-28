@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,9 @@ type dashboardService struct {
 	checkins           *checkinModule
 	connections        connectionSettings
 	ownerAuth          *ownerAuthStore
+	logReadFloor       atomic.Int64
+	dashboardCache     *DashboardCache
+	dashboardFloor     atomic.Int64
 }
 
 func newDashboardService(config Config) (*dashboardService, error) {
@@ -142,6 +146,8 @@ func (s *dashboardService) Dashboard(ctx context.Context, period Period) (Dashbo
 	if err != nil {
 		return DashboardData{}, err
 	}
+	window, previous = s.clampLogTimeRange(window), s.clampLogTimeRange(previous)
+	points = trendBuckets(window, period, s.config.Location)
 	data := DashboardData{
 		Mode: s.config.Mode, Period: period, Timezone: s.config.Timezone,
 		GeneratedAt: window.End, Range: window, QuotaPerUnit: s.config.QuotaPerUnit,

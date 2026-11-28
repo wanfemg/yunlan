@@ -80,6 +80,7 @@ func (s *dashboardService) taskLogsHTTP(c *gin.Context) {
 		Range: TimeRange{Start: end.Add(-duration), End: end},
 		Items: []taskLogItem{}, Page: filter.page, PageSize: filter.pageSize,
 	}
+	data.Range = s.clampLogTimeRange(data.Range)
 	if s.config.Mode == "demo" {
 		users, err := s.managedUsers(c.Request.Context(), 0)
 		if err != nil {

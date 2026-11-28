@@ -8,7 +8,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import {
   Activity, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronLeft,
   ChevronRight, Database, Download, Filter, Globe, KeyRound, Loader2, LogIn, Map as MapIcon,
-  MapPin, Network, RefreshCw, Search, ShieldCheck, Timer, TrendingUp, UserPlus, Users, X,
+  MapPin, Network, RefreshCw, Search, ShieldCheck, Timer, TrendingUp, Users, X,
 } from 'lucide-react'
 import { ApiError, downloadCSV, requestJSON, UI_PREVIEW_ONLY } from './api'
 import IPAttributeEditor from './IPAttributeEditor'
@@ -31,7 +31,7 @@ echarts.use([
   TooltipComponent, VisualMapComponent, CanvasRenderer,
 ])
 
-type EventSource = 'api_call' | 'login' | 'registration'
+type EventSource = 'api_call' | 'login'
 type RelationView = 'addresses' | 'shared' | 'users' | 'tokens' | 'user_ips'
 type GeoLevel = 'country' | 'region' | 'city'
 type MapView = 'world' | 'china'
@@ -69,6 +69,14 @@ type NetworkMetadata = {
   call_cursor?: string
   event_sources?: Partial<Record<EventSource, { status: string; observed_events: number; coverage_status?: string }>>
   ip_database_versions?: Record<string, string>
+  login_audit?: {
+    state?: string
+    sources?: { table: string; state: string; cursor?: number; watermark?: number }[]
+    last_sync?: number | string
+    imported?: number
+    complete?: boolean
+    message?: string
+  }
   intelligence?: IntelligenceStatus
   sync_job?: SyncJob
 }
@@ -98,7 +106,6 @@ type GeoAsset = {
 const sources: { id: EventSource; label: string; short: string; icon: typeof Globe }[] = [
   { id: 'api_call', label: '调用 IP', short: '调用', icon: Globe },
   { id: 'login', label: '登录 IP', short: '登录', icon: LogIn },
-  { id: 'registration', label: '注册 IP', short: '注册', icon: UserPlus },
 ]
 const periods = [
   ['1h', '最近 1 小时'], ['3h', '最近 3 小时'], ['6h', '最近 6 小时'],
@@ -159,6 +166,14 @@ function databaseState(available?: boolean) {
   if (UI_PREVIEW_ONLY || available == null) return '未请求'
   return available ? '已配置' : '未配置'
 }
+function loginAuditSourceLabel(source: { table: string; state: string }) {
+  const tables: Record<string, string> = { audit_logs: '独立审计表', logs: '旧版登录日志' }
+  const states: Record<string, string> = {
+    available: '可读取', missing_table: '表不存在', unsupported_schema: '结构不受支持',
+    error: '读取失败', unconfigured: '未配置', not_checked: '尚未检查',
+  }
+  return `${tables[source.table] ?? source.table}：${states[source.state] ?? source.state}`
+}
 function time(value?: number | string, timezone?: string) {
   const stamp = Number(value)
   if (!stamp || !Number.isFinite(stamp)) return '尚未记录'
@@ -187,7 +202,7 @@ function sourceName(source: EventSource) { return sources.find(item => item.id =
 function initialNetworkQuery() {
   const params = new URLSearchParams(window.location.search)
   const rawSource = params.get('source')
-  const source: EventSource = rawSource === 'login' || rawSource === 'registration' ? rawSource : 'api_call'
+  const source: EventSource = rawSource === 'login' ? rawSource : 'api_call'
   const positiveID = (key: string) => {
     const value = params.get(key) ?? ''
     return /^[1-9]\d*$/.test(value) ? value : ''
@@ -499,7 +514,7 @@ export default function IPAnalysis({ tokenVersion = 0, onUnauthorized }: {
         if (controller.signal.aborted) return
         setSyncJob(next)
         if (next.state !== 'queued' && next.state !== 'running') {
-          setMessage(next.state === 'completed' ? `同步完成，本次新增 ${count(next.imported)} 条调用事件。` : next.error || '任务已停止，已提交游标保留。')
+          setMessage(next.state === 'completed' ? `同步任务完成，本次新增 ${count(next.imported)} 条调用事件；原生登录审计同步状态见数据源。` : next.error || '任务已停止，已提交游标保留。')
           setRefresh(value => value + 1)
         }
       }).catch(cause => { if (!controller.signal.aborted) handleError(cause, setError) })
@@ -600,7 +615,7 @@ export default function IPAnalysis({ tokenVersion = 0, onUnauthorized }: {
     try {
       const result = await requestJSON<SyncJob>('/api/ip/sync', { method: 'POST' })
       setSyncJob(result)
-      setMessage('调用日志已交给后台导入，切换页面后任务仍会继续。')
+      setMessage('登录审计与调用日志已交给后台同步，切换页面后任务仍会继续。')
     } catch (cause) { handleError(cause, setError) } finally { setSyncStarting(false) }
   }
   async function cancelSync() {
@@ -765,7 +780,7 @@ export default function IPAnalysis({ tokenVersion = 0, onUnauthorized }: {
 
   return <div className="ip-analysis-page space-y-6 animate-in fade-in duration-500">
     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-      <div><h1 className="flex items-center gap-2 text-2xl font-bold"><Globe className="h-7 w-7 text-primary" />IP 分析</h1><p className="mt-1 text-sm text-muted-foreground">调用出口 · 登录与注册 · 账号及令牌关联</p></div>
+      <div><h1 className="flex items-center gap-2 text-2xl font-bold"><Globe className="h-7 w-7 text-primary" />IP 分析</h1><p className="mt-1 text-sm text-muted-foreground">调用出口 · 登录审计 · 账号及令牌关联</p></div>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="outline" size="sm" disabled={UI_PREVIEW_ONLY || !data || exporting} onClick={() => void exportIPs()}>{exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}导出 IP</Button>
         <Button type="button" variant="outline" size="sm" disabled={UI_PREVIEW_ONLY || busy} onClick={() => setRefresh(value => value + 1)} className="h-9"><RefreshCw className={cn('mr-2 h-4 w-4', busy && 'animate-spin')} />{busy ? '正在获取最新数据...' : !UI_PREVIEW_ONLY && refreshInterval ? `刷新 (${countdown}s)` : '刷新'}</Button>
@@ -913,11 +928,14 @@ export default function IPAnalysis({ tokenVersion = 0, onUnauthorized }: {
             {(syncJob.error || syncJob.checkpoint_error) && <p className="text-xs text-amber-600">{syncJob.error || syncJob.checkpoint_error}</p>}
           </section>}
           <details className="ip-reference-details rounded-lg border"><summary className="flex cursor-pointer items-center justify-between gap-2 p-3 text-sm font-medium"><span className="flex items-center gap-2"><Database className="h-4 w-4 text-muted-foreground" />采集范围与数据源</span><ChevronDown className="h-4 w-4 text-muted-foreground" /></summary><dl className="ip-reference-dl border-t px-3 py-3">
-            <div><dt>统计范围</dt><dd>{UI_PREVIEW_ONLY ? '数据获取已暂停' : '已采集事件全量统计'}</dd></div><div><dt>时间窗口</dt><dd>{data ? `${time(data.window_start, data.timezone)} — ${time(data.window_end, data.timezone)}` : '—'}</dd></div><div><dt>最近调用同步</dt><dd>{data ? time(data.metadata.last_call_sync, data.timezone) : '未请求'}</dd></div><div><dt>地域 / ASN 库</dt><dd>{databaseState(data?.metadata.geo_available)} / {databaseState(data?.metadata.asn_available)}</dd></div><div><dt>ISP / 代理库</dt><dd>{databaseState(data?.metadata.isp_available)} / {databaseState(data?.metadata.proxy_database_available)}</dd></div><div><dt>探针历史覆盖</dt><dd>{UI_PREVIEW_ONLY ? '未请求' : '未测量，不以零事件表示没有行为'}</dd></div>{Object.entries(data?.metadata.ip_database_versions ?? {}).map(([key, value]) => <div key={key}><dt>{key} 版本</dt><dd>{value}</dd></div>)}
+            <div><dt>统计范围</dt><dd>{UI_PREVIEW_ONLY ? '数据获取已暂停' : '已采集事件全量统计'}</dd></div><div><dt>时间窗口</dt><dd>{data ? `${time(data.window_start, data.timezone)} — ${time(data.window_end, data.timezone)}` : '—'}</dd></div><div><dt>最近调用同步</dt><dd>{data ? time(data.metadata.last_call_sync, data.timezone) : '未请求'}</dd></div><div><dt>登录审计来源</dt><dd>{UI_PREVIEW_ONLY ? '未请求' : data?.metadata.login_audit?.sources?.length ? data.metadata.login_audit.sources.map(loginAuditSourceLabel).join('；') : 'NewAPI 原生审计，尚未确认可读来源'}</dd></div><div><dt>最近登录同步</dt><dd>{data ? time(data.metadata.login_audit?.last_sync, data.timezone) : '未请求'}</dd></div><div><dt>地域 / ASN 库</dt><dd>{databaseState(data?.metadata.geo_available)} / {databaseState(data?.metadata.asn_available)}</dd></div><div><dt>ISP / 代理库</dt><dd>{databaseState(data?.metadata.isp_available)} / {databaseState(data?.metadata.proxy_database_available)}</dd></div><div><dt>登录历史覆盖</dt><dd>{UI_PREVIEW_ONLY ? '未请求' : '取决于源站保留范围，不以零事件表示没有行为'}</dd></div>{Object.entries(data?.metadata.ip_database_versions ?? {}).map(([key, value]) => <div key={key}><dt>{key} 版本</dt><dd>{value}</dd></div>)}
           </dl></details>
-          {!busy && data && source !== 'api_call' && observed?.status !== 'observed' && <Notice kind="info">尚未观测到{activeSource.short}事件。探针接入后在此统计，不能据此判断没有{activeSource.short}行为。</Notice>}
+          {!busy && data && source === 'login' && data.metadata.login_audit?.message
+            && (data.metadata.login_audit.state === 'error' || data.metadata.login_audit.complete === false)
+            && <Notice kind="warning">{data.metadata.login_audit.message}</Notice>}
+          {!busy && data && source !== 'api_call' && observed?.status !== 'observed' && <Notice kind="info">当前窗口没有已同步的 NewAPI 成功登录审计；无记录不代表从未登录。</Notice>}
           {!busy && data && source === 'api_call' && !data.metadata.history_complete && <Notice kind="warning">当前覆盖已保留的调用记录，历史完整性尚未确认。</Notice>}
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"><span>{UI_PREVIEW_ONLY ? '同步尚未启用' : data ? `失败 ${count(data.summary.failure)} 次${pending ? ` · 待完成 ${count(pending)} 次` : ''}` : '尚未获取数据'}</span>{source === 'api_call' && <Button type="button" variant="outline" size="sm" disabled={UI_PREVIEW_ONLY || syncing || busy} onClick={() => void syncCalls()}><Database className={cn('mr-2 h-4 w-4', syncing && 'animate-spin')} />{syncing ? '同步中...' : '同步调用日志'}</Button>}</div>
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"><span>{UI_PREVIEW_ONLY ? '同步尚未启用' : data ? `失败 ${count(data.summary.failure)} 次${pending ? ` · 待完成 ${count(pending)} 次` : ''}` : '尚未获取数据'}</span><Button type="button" variant="outline" size="sm" disabled={UI_PREVIEW_ONLY || syncing || busy} onClick={() => void syncCalls()}><Database className={cn('mr-2 h-4 w-4', syncing && 'animate-spin')} />{syncing ? '同步中...' : '同步登录与调用日志'}</Button></div>
         </CardContent></Card>
       </TabsContent>
     </Tabs>

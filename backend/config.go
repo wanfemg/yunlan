@@ -35,7 +35,6 @@ type Config struct {
 	NewAPIUpstream         *url.URL
 	NewAPIAdminToken       string
 	NewAPIAdminUserID      int64
-	ProbeSharedSecret      string
 	GeoCityPath            string
 	GeoASNPath             string
 	GeoISPPath             string
@@ -43,6 +42,7 @@ type Config struct {
 	IPIntelligenceDir      string
 	IPIntelligenceRoot     string
 	NetworkHistoryComplete bool
+	LogReadStart           int64
 	connectionBase         map[string]string
 	connectionLoaded       map[string]string
 	ConnectionSettingsFile string
@@ -69,7 +69,6 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		StaticDir:         strings.TrimSpace(getenv("STATIC_DIR")),
 		QuotaPerUnit:      500000,
 		NewAPIAdminToken:  strings.TrimSpace(getenv("NEWAPI_ADMIN_TOKEN")),
-		ProbeSharedSecret: strings.TrimSpace(getenv("PROBE_SHARED_SECRET")),
 		GeoCityPath:       strings.TrimSpace(getenv("GEOIP_CITY_PATH")),
 		GeoASNPath:        strings.TrimSpace(getenv("GEOIP_ASN_PATH")),
 		GeoISPPath:        strings.TrimSpace(getenv("GEOIP_ISP_PATH")),
@@ -157,9 +156,6 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	}
 	if config.NewAPIAdminToken != "" && (config.NewAPIUpstream == nil || config.NewAPIAdminUserID == 0) {
 		return Config{}, fmt.Errorf("NEWAPI_UPSTREAM and NEWAPI_ADMIN_USER_ID are required with NEWAPI_ADMIN_TOKEN")
-	}
-	if config.ProbeSharedSecret != "" && !validFinanceProxySecret(config.ProbeSharedSecret) {
-		return Config{}, fmt.Errorf("PROBE_SHARED_SECRET must be a 32–128 character URL-safe machine key")
 	}
 	if raw := strings.TrimSpace(getenv("NETWORK_HISTORY_COMPLETE")); raw != "" {
 		complete, parseErr := strconv.ParseBool(raw)

@@ -19,9 +19,9 @@ README 提供远程 Bash 入口：下载 `install.sh` 后执行。安装脚本�
 1. 远程 `install.sh`：选择安装目录、克隆或更新 `wanfemg/yunlan`，再调用检出目录中的部署入口。
 2. 本地 `deploy.sh`：保留 `.env`，补齐尚未配置的随机机器密钥，验证 Compose 并构建、启动服务。
 
-现有架构包含 Go/React 主后台、Python 财务和可选登录探针。财务与探针共享主后台网络空间，内部连接继续使用环回地址和机器认证；NewAPI 保持独立运行，网页登录复用其站长账号。源代码构建应包含三个服务及全部依赖文件，不能只发布主 Go 二进制。[4]
+现有架构包含 Go/React 主后台与 Python 财务。财务共享主后台网络空间，内部连接使用环回地址和机器认证；NewAPI 保持独立运行，网页登录复用其站长账号，登录 IP 和客户端直接读取原生审计。源代码构建应包含两项服务及全部依赖文件。[4]
 
-安装目录更新不得删除数据卷或替换已有连接参数。入口需要明确处理更新失败、工作树改动、安装路径冲突及缺少 Docker/Compose；远程脚本本身不能宣称数据库、登录探针或钉钉已实际接通。
+安装目录更新不得删除数据卷或替换已有连接参数。入口需要明确处理更新失败、工作树改动、安装路径冲突及缺少 Docker/Compose；远程脚本本身不能宣称数据库、原生登录审计或钉钉已实际接通。
 
 ## 验证范围
 
@@ -32,4 +32,4 @@ README 提供远程 Bash 入口：下载 `install.sh` 后执行。安装脚本�
 1. [上游 README 的快速部署与日志分库说明](https://github.com/james-6-23/new_api_tools/blob/main/README.md)
 2. [上游 install.sh：依赖检查、克隆、配置检测、更新和 deploy 调用](https://github.com/james-6-23/new_api_tools/blob/main/install.sh)
 3. [上游 deploy.sh：数据库连接与 Docker 网络配置](https://github.com/james-6-23/new_api_tools/blob/main/deploy.sh)
-4. 本地发布前检查：项目根目录 `install.sh`、`compose.yaml`、`Dockerfile`、`finance/Dockerfile`、`login-probe/Dockerfile`。
+4. 本地发布前检查：项目根目录 `install.sh`、`compose.yaml`、`Dockerfile`、`finance/Dockerfile`。

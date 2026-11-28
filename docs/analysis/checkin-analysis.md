@@ -88,7 +88,7 @@ tools 风控中的签到关联 IP 来自调用日志，并非签到现场 IP；�
 | `frontend/src/CheckinAnalysis.tsx` | 独立页面 `/checkin-analysis` |
 | `frontend/src/UserCheckinPanel.tsx` | 复用当前用户详情弹窗的签到页签 |
 
-现有用户详情已包含账号概览、调用活跃、登录与尝试、风控四页签；新增“签到”页签显示本账号日历与明细。现有网络事件只允许调用、登录、注册三种来源，登录探针也只负责登录与注册；不得将签到塞进这些来源或借此补造签到设备。[L7–L8]
+现有用户详情包含账号概览、调用活跃、登录与客户端、风控页签；“签到”页签显示本账号日历与明细。网络事件只使用调用、登录两种来源，登录从 NewAPI 原生审计读取；不得将签到塞进这些来源或借此补造签到设备。[L7–L8]
 
 ## 5. 页面拆分与第一版范围
 
@@ -227,5 +227,5 @@ tools 风控中的签到关联 IP 来自调用日志，并非签到现场 IP；�
 - L4 `newapitools二开/new_api_tools/backend/internal/service/risk_monitoring.go:371–389,693–725`：签到异常规则及错误的 `SUM(quota)`。
 - L5 `站长后台/backend/service.go:48–67,103–117`：主库／日志库／管理库与滚动窗口。
 - L6 `站长后台/backend/config.go:15–29,55–95,143–168`：时区、额度换算与 MySQL／PostgreSQL 驱动约束。
-- L7 `站长后台/backend/ip_analysis.go:24–26`、`站长后台/login-probe/README.md`：调用、登录、注册来源边界。
+- L7 `站长后台/backend/ip_analysis.go`、`站长后台/backend/native_login_audit.go`：调用与原生登录来源边界。
 - L8 `站长后台/frontend/src/UserManagement.tsx:535–550`：现有用户详情四页签及观测／风控内嵌组件。

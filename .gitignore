@@ -16,7 +16,6 @@ backend/*.exe
 /.yunlan*
 .runtime/
 data/
-login-probe/data/
 finance/data/
 finance/**/__pycache__/
 **/__pycache__/

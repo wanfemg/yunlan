@@ -11,6 +11,7 @@ import { Button } from './components/ui/button'
 import { Badge } from './components/ui/badge'
 import { AdminDialog, Notice } from './ModuleUI'
 import OverviewChampions from './OverviewChampions'
+import ModelUsageChart from './ModelUsageChart'
 import RiskUserCard from './RiskUserCard'
 import { cn } from './lib/utils'
 
@@ -21,35 +22,6 @@ const periodOptions: { value: DashboardPeriod; label: string; description: strin
   { value: '30d', label: '30天', description: '最近 30 天' },
 ]
 const refreshOptions = [0, 30, 60, 120, 300]
-const modelColors = ['bg-blue-500', 'bg-emerald-500', 'bg-violet-500', 'bg-orange-500', 'bg-pink-500', 'bg-cyan-500', 'bg-amber-500', 'bg-rose-500']
-const modelChartColors = [
-  ['#3b82f6', '#93c5fd'],
-  ['#10b981', '#6ee7b7'],
-  ['#8b5cf6', '#c4b5fd'],
-  ['#f97316', '#fdba74'],
-  ['#ec4899', '#f9a8d4'],
-  ['#06b6d4', '#67e8f9'],
-  ['#eab308', '#fde047'],
-  ['#f43f5e', '#fda4af'],
-]
-
-function prettyModelName(model: string) {
-  const value = model.trim()
-  if (!value) return { short: '未知模型', vendor: 'unknown' }
-  const normalized = value.toLowerCase()
-  const vendorMap: [string, string][] = [
-    ['deepseek', 'DeepSeek'],
-    ['claude', 'Claude'],
-    ['gpt', 'GPT'],
-    ['gemini', 'Gemini'],
-    ['qwen', 'Qwen'],
-    ['llama', 'Llama'],
-    ['mistral', 'Mistral'],
-  ]
-  const vendor = vendorMap.find(([keyword]) => normalized.includes(keyword))?.[1] ?? 'Model'
-  const version = value.match(/(?:[^/\-]+\+)?([a-z0-9]+(?:\.[0-9]+)*|latest|preview|mini|flash|pro)$/i)?.[1]
-  return { short: version ? `${vendor} ${version}` : vendor, vendor }
-}
 
 function count(value: number | null | undefined) {
   return value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('zh-CN')
@@ -123,67 +95,6 @@ function makeTrendOption(data: DashboardData, period: DashboardPeriod) {
   }
 }
 
-function makeModelOption(models: { model: string; requests: number; quota: number }[], metric: 'requests' | 'quota', period: string, quotaPerUnit?: number) {
-  const values = models.map(item => metric === 'quota' ? item.quota / (quotaPerUnit || 1) : item.requests)
-  const labels = models.map(item => prettyModelName(item.model).short)
-  return {
-    animationDuration: 500,
-    backgroundColor: 'transparent',
-    grid: { top: 20, left: 6, right: 42, bottom: 4, containLabel: true },
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(148,163,184,.08)' } },
-      formatter: (item: { dataIndex: number; value: number }) => {
-        const model = models[item.dataIndex]?.model ?? '未知模型'
-        const value = metric === 'quota' ? `$${item.value.toFixed(4)}` : item.value.toLocaleString('zh-CN')
-        return `${model}<br/>${metric === 'quota' ? '消耗额度' : '请求数量'}：${value}`
-      },
-    },
-    xAxis: { type: 'value', show: false, max: Math.max(...values, 1) },
-    yAxis: {
-      type: 'category', inverse: true, data: labels,
-      axisTick: { show: false }, axisLine: { show: false },
-      axisLabel: {
-        color: '#334155', fontSize: 12, fontWeight: 600, margin: 12, width: 118, overflow: 'truncate',
-        formatter: (value: string) => `{vendor|${value}}`,
-        rich: {
-          vendor: {
-            color: '#334155', fontSize: 12, fontWeight: 600,
-            backgroundColor: '#f1f5f9', padding: [4, 8, 5, 8], borderRadius: 7,
-          },
-        },
-      },
-    },
-    series: [{
-      type: 'bar', barWidth: '55%', z: 2,
-      itemStyle: { borderRadius: [0, 8, 8, 0] },
-      label: {
-        show: true, position: 'right', distance: 8, color: '#475569', fontSize: 12, fontWeight: 600,
-        formatter: (item: { value: number }) => metric === 'quota' ? `$${item.value.toFixed(2)}` : item.value.toLocaleString('zh-CN'),
-      },
-      data: values.map((value, index) => ({
-        value,
-        itemStyle: {
-          borderRadius: [0, 8, 8, 0],
-          color: {
-            type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
-            colorStops: [
-              { offset: 0, color: modelChartColors[index % modelChartColors.length][0] },
-              { offset: 1, color: modelChartColors[index % modelChartColors.length][1] },
-            ],
-          },
-        },
-      })),
-    }],
-    graphic: models.map((item, index) => {
-      const color = modelChartColors[index % modelChartColors.length][0]
-      return {
-        type: 'rect', left: 12, top: (index * 54) + 26, shape: { width: 5, height: 18, r: [3, 3, 3, 3] },
-        style: { fill: color },
-      }
-    }),
-  }
-}
-
 export default function Overview({ tokenVersion = 0, onUnauthorized }: {
   tokenVersion?: number; onUnauthorized: () => void
 }) {
@@ -195,7 +106,6 @@ export default function Overview({ tokenVersion = 0, onUnauthorized }: {
   const [refreshInterval, setRefreshInterval] = useState(0)
   const [countdown, setCountdown] = useState(0)
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
-  const [modelMetric, setModelMetric] = useState<'requests' | 'quota'>('requests')
   const [selectedUser, setSelectedUser] = useState<{ id: number; username?: string } | null>(null)
   const menu = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -252,10 +162,7 @@ export default function Overview({ tokenVersion = 0, onUnauthorized }: {
   const inventory = data?.inventory
   const periodLabel = periodOptions.find(item => item.value === period)!.description
   const totalTokens = usage?.prompt_tokens == null || usage.completion_tokens == null ? null : usage.prompt_tokens + usage.completion_tokens
-  const models = useMemo(() => [...(data?.models ?? [])].sort((a, b) => b[modelMetric] - a[modelMetric]).slice(0, 8), [data, modelMetric])
-  const modelMax = Math.max(1, ...models.map(model => model[modelMetric]))
   const trendOption = useMemo(() => data ? makeTrendOption(data, period) : {}, [data, period])
-  const modelOption = useMemo(() => makeModelOption(models, modelMetric, periodLabel, data?.quota_per_unit), [models, modelMetric, periodLabel, data?.quota_per_unit])
   const emptyLabel = UI_PREVIEW_ONLY ? '数据获取已暂停' : busy ? '正在读取数据...' : '暂无数据'
 
   return <div className="space-y-8 animate-in fade-in duration-500">
@@ -318,13 +225,7 @@ export default function Overview({ tokenVersion = 0, onUnauthorized }: {
         </CardContent>
       </Card>
 
-      <Card className="flex h-full flex-col overflow-hidden border-border/60 shadow-sm transition-all duration-300 hover:shadow-lg">
-        <CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2 text-lg"><Box className="h-5 w-5 text-muted-foreground" />模型使用分布</CardTitle><CardDescription className="mt-1.5">{periodLabel}内 Top 8 活跃模型</CardDescription></div><div className="inline-flex rounded-lg border bg-muted/50 p-1" role="group" aria-label="模型用量排序"><Button type="button" size="sm" variant={modelMetric === 'requests' ? 'default' : 'ghost'} className="h-7 px-2.5 text-xs" aria-pressed={modelMetric === 'requests'} onClick={() => setModelMetric('requests')}>按请求</Button><Button type="button" size="sm" variant={modelMetric === 'quota' ? 'default' : 'ghost'} className="h-7 px-2.5 text-xs" aria-pressed={modelMetric === 'quota'} onClick={() => setModelMetric('quota')}>按消耗</Button></div></div></CardHeader>
-        <CardContent className="flex-1 overflow-hidden pb-6 pt-4">
-          {models.length ? <div className="h-full min-h-[300px]"><Suspense fallback={<div className="flex h-full items-center justify-center text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" /></div>}><DashboardChart option={modelOption} /></Suspense></div>
-            : <div className="flex h-full min-h-[300px] items-center justify-center rounded-lg bg-muted/20 text-sm text-muted-foreground">{emptyLabel}</div>}
-        </CardContent>
-      </Card>
+      <ModelUsageChart models={data?.models ?? []} quotaPerUnit={data?.quota_per_unit ?? 0} periodLabel={periodLabel} emptyLabel={emptyLabel} />
     </div>
 
     <OverviewChampions tokenVersion={tokenVersion} refreshVersion={revision} onUnauthorized={onUnauthorized} onViewUser={user => setSelectedUser(user)} />

@@ -77,7 +77,7 @@ class ComposeMigrationTests(unittest.TestCase):
     def test_all_current_labels_leave_containers_running(self):
         docker = FakeDocker([
             self.container(name, current=True)
-            for name in ("site-admin", "finance", "initialize-data", "login-probe")
+            for name in ("site-admin", "finance")
         ])
         changed, _ = self.run_migration(docker)
         self.assertFalse(changed)
@@ -97,7 +97,7 @@ class ComposeMigrationTests(unittest.TestCase):
         self.assertEqual(command.count("-f"), 1)
         self.assertEqual(command[command.index("-f") + 1], str(self.root / ".yunlan.runtime.yaml"))
         self.assertIn("--remove-orphans", command)
-        self.assertEqual(command[command.index("--profile") + 1], "probe")
+        self.assertNotIn("--profile", command)
         self.assertIn("down", command)
         self.assertNotIn("-v", command)
         self.assertNotIn("--volumes", command)
@@ -113,6 +113,19 @@ class ComposeMigrationTests(unittest.TestCase):
         listing = docker.calls[0]
         self.assertIn("-a", listing)
         self.assertFalse(any("oneoff" in argument for argument in listing))
+
+    def test_single_file_legacy_probe_is_removed_as_an_orphan_without_volume_deletion(self):
+        docker = FakeDocker([
+            self.container("site-admin", current=True), self.container("finance", current=True),
+            self.container("login-probe", current=True),
+        ])
+        changed, _ = self.run_migration(docker)
+        self.assertTrue(changed)
+        command = next(command for command in docker.calls if command[1] == "compose")
+        self.assertIn("--remove-orphans", command)
+        self.assertNotIn("--profile", command)
+        self.assertNotIn("-v", command)
+        self.assertNotIn("--volumes", command)
 
     def test_single_base_file_label_is_legacy(self):
         item = self.container("site-admin")

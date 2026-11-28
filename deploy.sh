@@ -62,21 +62,18 @@ python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" "${configura
 # saved credentials must now be authoritative for all three services.
 for variable in APP_MODE MAIN_DB_DRIVER MAIN_DB_DSN LOG_DB_DRIVER LOG_DB_DSN \
   MANAGEMENT_DB_DRIVER MANAGEMENT_DB_DSN NEWAPI_UPSTREAM NEWAPI_ADMIN_TOKEN \
-  NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT LOGIN_PROBE_ENABLED \
-  PROBE_BIND_ADDRESS PROBE_HOST_PORT PROBE_TRUSTED_PROXIES \
-  SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET PROBE_SHARED_SECRET \
+  NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT \
+  SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET \
   GEOIP_CITY_PATH GEOIP_ASN_PATH GEOIP_ISP_PATH GEOIP_ANONYMOUS_PATH \
   IP_INTELLIGENCE_DIR NETWORK_HISTORY_COMPLETE DATA_DIR SITEADMIN_CONFIG_FILE \
-  QUOTA_PER_UNIT YUNLAN_IMAGE YUNLAN_FINANCE_IMAGE YUNLAN_PROBE_IMAGE; do
+  QUOTA_PER_UNIT YUNLAN_IMAGE YUNLAN_FINANCE_IMAGE; do
   unset "$variable"
 done
 [[ ! -L .env ]] || fail '.env 不能是符号链接。'
 [[ ! -L data && ! -L data/ip-intelligence ]] ||
   fail '受管理的数据目录不能是符号链接。'
 mkdir -p data/ip-intelligence
-probe_enabled="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read LOGIN_PROBE_ENABLED)"
 prepare_args=(--root "$ROOT_DIR")
-if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then prepare_args+=(--probe); fi
 
 # Rendered Compose config contains secrets, so validate without printing it.
 deployment_stage='容器编排校验'
@@ -98,13 +95,12 @@ else
   docker compose "${compose_args[@]}" pull
 fi
 deployment_stage='容器创建和启动'
-printf '\n[4/5] 创建并启动后台、财务与已启用的探针…\n'
+printf '\n[4/5] 创建并启动后台和财务服务…\n'
 python3 "$ROOT_DIR/scripts/migrate-compose.py" --root "$ROOT_DIR"
 docker compose "${initialization_args[@]}" run --rm --no-deps initialize-data
 docker compose "${compose_args[@]}" up -d --no-build --remove-orphans
 mode="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read APP_MODE)"
 verify_args=(--project-name yunlan --mode "$mode" --compose-file "$runtime_compose")
-if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then verify_args+=(--probe); fi
 deployment_stage='服务健康和业务连接验证'
 printf '\n[5/5] 等待常驻容器健康，验证网页、登录入口与业务连接…\n'
 python3 "$ROOT_DIR/scripts/verify-deployment.py" "${verify_args[@]}"
@@ -123,9 +119,7 @@ else printf '[登录] 使用现有 NewAPI 站长账号和密码，圈钱中心�
 printf '[配置] %s/.env；已有连接、机器密钥和持久数据保留。\n' "$ROOT_DIR"
 printf '[宝塔编排文件] %s\n' "$runtime_compose"
 printf '[IP 情报] 首次后台初始化，进度在 IP 分析页面查看。\n'
-if [[ "$probe_enabled" != true && "$probe_enabled" != 1 ]]; then
-  printf '[探针] 当前未启用；配置上游与路由后可启用独立探针。\n'
-fi
+printf '[登录来源] 从 NewAPI 原生审计同步 IP、客户端与登录方式，无需探针或修改入口。\n'
 trap - ERR
 if [[ "$show_management_menu" == true && -t 0 && -t 1 && "${YUNLAN_MANAGE_MENU:-}" != 1 ]]; then
   exec bash "$ROOT_DIR/scripts/manage-install.sh"

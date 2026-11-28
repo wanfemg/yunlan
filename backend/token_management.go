@@ -462,7 +462,7 @@ func (s *dashboardService) readTokenLastUsed(ctx context.Context, ids []int64) (
 	}
 	marks := make([]string, len(ids))
 	args := make([]any, 0, len(ids)+1)
-	args = append(args, time.Now().Unix()-90*86400)
+	args = append(args, max(time.Now().Unix()-90*86400, s.logReadStart()))
 	for i, id := range ids {
 		marks[i] = "?"
 		args = append(args, id)
@@ -687,6 +687,7 @@ func (s *dashboardService) tokenAnalysisHTTP(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	start = max(start, s.logReadStart())
 	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
 	defer cancel()
 	keyCol, groupCol := tokenIdentifier(s.management.driver, "key"), tokenIdentifier(s.management.driver, "group")

@@ -116,6 +116,10 @@ func (bucket *riskIPMonitorBucket) observe(event networkEvent) {
 // The aggregation reads one source at a time and never converts API egresses
 // into login device evidence. Large windows explicitly report their read cap.
 func (n *networkStore) visitRiskIPMonitorEvents(ctx context.Context, source string, start, end int64, visit func(networkEvent)) (bool, error) {
+	start, end = n.service.clampLogWindow(start, end)
+	if start >= end {
+		return false, nil
+	}
 	if err := n.ensure(ctx); err != nil {
 		return false, err
 	}
@@ -192,6 +196,7 @@ func (s *dashboardService) riskIPMonitorHTTP(c *gin.Context) {
 	}
 	end := userClock(s).Unix() + 1
 	start := end - seconds
+	start, end = s.clampLogWindow(start, end)
 	users, err := s.managedUsers(ctx, 0)
 	if err != nil {
 		riskHTTPError(c, err)

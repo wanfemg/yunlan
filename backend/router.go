@@ -1,19 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
-	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -53,7 +46,7 @@ func newRouter(config Config, service *dashboardService) *gin.Engine {
 		c.JSON(http.StatusOK, SystemMeta{
 			Mode: config.Mode, AuthRequired: true, QuotaPerUnit: config.QuotaPerUnit,
 			Timezone: config.Timezone, FinanceConfigured: config.FinanceUpstream != nil,
-			ProbeConfigured:            config.ProbeSharedSecret != "",
+			LoginAuditConfigured:       service.config.Mode == "demo" || service.logs.db != nil,
 			NewAPIManagementConfigured: config.NewAPIUpstream != nil && config.NewAPIAdminToken != "" && config.NewAPIAdminUserID > 0,
 		})
 	})
@@ -62,7 +55,9 @@ func newRouter(config Config, service *dashboardService) *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"authed": true})
 	})
 	cache := NewDashboardCache(30*time.Second, service.Dashboard)
+	service.dashboardCache = cache
 	router.GET("/api/dashboard", requireAdminToken(config.AdminToken), func(c *gin.Context) {
+		service.refreshDashboardLogFloor()
 		period := Period(c.DefaultQuery("period", string(Period24Hours)))
 		if _, err := periodDuration(period); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errInvalidPeriod.Error()})
@@ -87,105 +82,9 @@ func newRouter(config Config, service *dashboardService) *gin.Engine {
 	registerRiskControlRoutes(router, service, config.AdminToken)
 	registerCheckinRoutes(router, service, config.AdminToken)
 	registerSystemConnectionRoutes(router, service, config.AdminToken)
-	registerProbeIngest(router, service, config.ProbeSharedSecret)
 	registerFinanceRoutes(router, config.FinanceUpstream, config.FinanceProxySecret, config)
 	router.NoRoute(serveFrontend(config.StaticDir))
 	return router
-}
-
-// This endpoint accepts server-signed auth observations, never browser claims.
-func registerProbeIngest(router *gin.Engine, service *dashboardService, secret string) {
-	router.POST("/internal/probe/events", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		if secret == "" {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "login probe is not configured"})
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid probe payload"})
-			return
-		}
-		stamp := c.GetHeader("X-Probe-Timestamp")
-		at, err := strconv.ParseInt(stamp, 10, 64)
-		now := time.Now().Unix()
-		if service.now != nil {
-			now = service.now().Unix()
-		}
-		if err != nil || at < now-300 || at > now+300 {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "expired probe signature"})
-			return
-		}
-		signature, err := hex.DecodeString(c.GetHeader("X-Probe-Signature"))
-		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = mac.Write([]byte(stamp + "\n" + c.Request.URL.Path + "\n"))
-		_, _ = mac.Write(body)
-		if err != nil || !hmac.Equal(signature, mac.Sum(nil)) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid probe signature"})
-			return
-		}
-		var event networkEvent
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&event); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid probe event"})
-			return
-		}
-		var trailing any
-		if decoder.Decode(&trailing) != io.EOF ||
-			(event.Source != "login" && event.Source != "registration") ||
-			event.TokenID != 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid auth event source or timestamp"})
-			return
-		}
-		if _, err := normalizeNetworkEvent(event); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid auth event fields"})
-			return
-		}
-		ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
-		defer cancel()
-		digest := sha256.Sum256(body)
-		bodyDigest := hex.EncodeToString(digest[:])
-		existing, found, err := service.network.FindEvent(ctx, event.Source, event.ID)
-		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "probe event lookup is unavailable"})
-			return
-		}
-		if found {
-			if existing.Metadata["probe_body_digest"] != bodyDigest {
-				c.JSON(http.StatusConflict, gin.H{"error": "probe event id already has different content"})
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{"success": true, "event_id": event.ID, "replayed": true})
-			return
-		}
-		if event.OccurredAt < now-7*86400 || event.OccurredAt > now+300 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "auth observation is outside the accepted time window"})
-			return
-		}
-		if event.Metadata == nil {
-			event.Metadata = make(map[string]string)
-		}
-		event.Metadata["probe_body_digest"] = bodyDigest
-		event, err = service.correlateProbeRegistration(ctx, event)
-		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "registration correlation is temporarily unavailable"})
-			return
-		}
-		if event.Source == "login" && event.Result == "success" && event.UserID <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "completed login requires a server-verified user id"})
-			return
-		}
-		if _, err := normalizeNetworkEvent(event); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "auth observation exceeds storage field limits"})
-			return
-		}
-		if err := service.network.Add(ctx, event); err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth observation could not be stored"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "event_id": event.ID})
-	})
 }
 
 func requireAdminToken(expected string) gin.HandlerFunc {

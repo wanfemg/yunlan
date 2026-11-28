@@ -176,45 +176,33 @@ func (s *dashboardService) financeSystemReadiness(ctx context.Context) systemRea
 	return item
 }
 
-func (s *dashboardService) probeSystemReadiness(ctx context.Context) systemReadinessModule {
-	item := newSystemReadinessModule("probe")
-	item.Message = "尚未配置登录注册探针共享机器密钥。"
-	item.Warnings = append(item.Warnings, "机器服务就绪不代表网关路由已切换；真实登录或注册认证事件是否进入后台仍需确认。")
-	if s.config.ProbeSharedSecret == "" {
-		return item
+func (s *dashboardService) loginAuditSystemReadiness(ctx context.Context) systemReadinessModule {
+	item := newSystemReadinessModule("login_audit")
+	source, err := s.network.nativeLoginAuditCapabilities(ctx, true)
+	item.Message = source.Message
+	switch source.State {
+	case "available":
+		item.State = "ready"
+	case "demo":
+		item.State = "demo"
+	case "unconfigured":
+		item.State = "missing"
+	default:
+		item.State = "configured"
 	}
-	var source struct {
-		Service           string `json:"service"`
-		Configured        bool   `json:"configured"`
-		Ready             bool   `json:"ready"`
-		UpstreamReady     bool   `json:"upstream_ready"`
-		CollectorReady    bool   `json:"collector_ready"`
-		SpoolReady        bool   `json:"spool_ready"`
-		PendingEvents     int    `json:"pending_events"`
-		QuarantinedEvents int    `json:"quarantined_events"`
+	if err != nil {
+		item.State, item.Message = "unreachable", "原生登录审计读取未通过，未修改 NewAPI。"
 	}
-	if readMachineReadiness(ctx, "http://127.0.0.1:18081/_siteadmin_probe/readyz",
-		"X-Siteadmin-Probe", s.config.ProbeSharedSecret, &source) != nil || source.Service != "login-probe" {
-		item.State, item.Message = "unreachable", "本机探针未返回有效机器就绪状态，请检查进程、共享密钥与端口。"
-		return item
+	for _, entry := range source.Sources {
+		item.Checks = append(item.Checks, systemReadinessCheck{
+			Label: entry.Table, Value: entry.State, State: map[bool]string{true: "ready", false: "configured"}[entry.State == "available"],
+		})
 	}
-	item.State, item.Message = "configured", "探针机器服务可达，仍有上游、采集端或本地队列未就绪。"
-	if source.Configured && source.Ready && source.UpstreamReady && source.CollectorReady && source.SpoolReady {
-		item.State, item.Message = "ready", "探针机器服务、上游和采集端检查通过；认证流量接入仍待确认。"
-	}
-	if s.config.Mode == "demo" {
-		item.State, item.Message = "demo", "探针机器服务已响应，主后台当前仍使用演示数据。"
-	}
-	item.Checks = append(item.Checks,
-		readinessCheck("NewAPI 上游", source.UpstreamReady, "公共状态可达", "公共状态未通过"),
-		readinessCheck("后台采集端", source.CollectorReady, "健康检查通过", "健康检查未通过"),
-		readinessCheck("本地队列", source.SpoolReady, "可读取", "不可读取"),
-		systemReadinessCheck{Label: "待投递 / 隔离事件", Value: readinessCount(source.PendingEvents) + " / " + readinessCount(source.QuarantinedEvents)},
-		systemReadinessCheck{Label: "网关与真实认证事件", Value: "待实际确认", State: "configured"},
+	item.Warnings = append(item.Warnings,
+		"原生来源仅记录成功登录；未记录失败不代表没有失败尝试。",
+		"User-Agent 仅描述浏览器和系统，不是稳定 BrowserID 或硬件指纹。",
+		"IP 沿用 NewAPI 原有记录及可信代理配置；本项目不修改其配置。",
 	)
-	if source.QuarantinedEvents > 0 {
-		item.Warnings = append(item.Warnings, "存在隔离事件，需要在探针机器队列中检查原因。")
-	}
 	return item
 }
 
@@ -332,7 +320,7 @@ func (s *dashboardService) systemReadinessHTTP(c *gin.Context) {
 	defer cancel()
 	tasks := []func() systemReadinessModule{
 		func() systemReadinessModule { return s.financeSystemReadiness(ctx) },
-		func() systemReadinessModule { return s.probeSystemReadiness(ctx) },
+		func() systemReadinessModule { return s.loginAuditSystemReadiness(ctx) },
 		func() systemReadinessModule { return s.aiSystemReadiness(ctx) },
 		func() systemReadinessModule { return s.newAPISystemReadiness() },
 		func() systemReadinessModule { return s.ipSystemReadiness() },
@@ -346,7 +334,7 @@ func (s *dashboardService) systemReadinessHTTP(c *gin.Context) {
 		go func() { results <- result{index: index, value: task()} }()
 	}
 	modules := make([]systemReadinessModule, len(tasks))
-	for index, id := range []string{"finance", "probe", "ai", "newapi", "ip"} {
+	for index, id := range []string{"finance", "login_audit", "ai", "newapi", "ip"} {
 		modules[index] = newSystemReadinessModule(id)
 		modules[index].State, modules[index].Message = "unreachable", "本次检查超时，未确认模块就绪状态。"
 	}

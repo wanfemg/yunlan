@@ -18,7 +18,8 @@ func (s *dashboardService) cachedCheckinSnapshot(ctx context.Context, f checkinF
 	if module.pending == nil {
 		module.pending = map[string]*checkinPending{}
 	}
-	key := fmt.Sprintf("%d:%s:%s:%s:%d", f.AsOf, f.StartDate, f.EndDateExclusive, f.Timezone, module.version)
+	floor := s.logReadStart()
+	key := fmt.Sprintf("%d:%s:%s:%s:%d:%d", f.AsOf, f.StartDate, f.EndDateExclusive, f.Timezone, module.version, floor)
 	if entry, exists := module.cache[key]; exists && time.Now().Before(entry.expiresAt) {
 		module.mu.Unlock()
 		return entry.data, nil
@@ -63,6 +64,9 @@ func (s *dashboardService) cachedCheckinSnapshot(ctx context.Context, f checkinF
 	case <-ctx.Done():
 		return checkinSnapshot{}, ctx.Err()
 	case <-pending.done:
+		if floor != s.logReadStart() {
+			return s.cachedCheckinSnapshot(ctx, f)
+		}
 		return pending.data, pending.err
 	}
 }

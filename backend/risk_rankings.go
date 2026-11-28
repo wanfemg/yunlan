@@ -113,8 +113,9 @@ func (s *dashboardService) riskLeaderboardsHTTP(c *gin.Context) {
 		data.Timezone = location.String()
 	}
 	for _, window := range filter.windows {
+		start, end := s.clampLogWindow(now-tokenAnalysisWindows[window], now)
 		data.Windows = append(data.Windows, riskRankingWindow{
-			Window: window, WindowStart: now - tokenAnalysisWindows[window], WindowEnd: now,
+			Window: window, WindowStart: start, WindowEnd: end,
 			Items: []riskRankingItem{},
 		})
 	}

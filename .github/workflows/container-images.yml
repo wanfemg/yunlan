@@ -36,43 +36,61 @@ jobs:
           APP_MODE: demo
           ADMIN_TOKEN: yunlan-ci-admin-placeholder-not-production
           FINANCE_PROXY_SECRET: yunlan-ci-finance-placeholder-not-production
-          PROBE_SHARED_SECRET: yunlan-ci-probe-placeholder-not-production
-        run: docker compose --profile probe config --quiet
+        run: docker compose config --quiet
+
+  native-login-audit:
+    name: Verify native login audit databases
+    needs: source-check
+    uses: ./.github/workflows/native-login-audit.yml
 
   deployment-smoke:
     name: Run deployed containers and owner workflow
-    needs: source-check
+    needs: [source-check, native-login-audit]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       BIND_ADDRESS: "127.0.0.1"
-      NEWAPI_UPSTREAM: http://127.0.0.1:18080
-      LOGIN_PROBE_ENABLED: "true"
     steps:
       - uses: actions/checkout@v7
       - name: Build and deploy all services
         run: bash deploy.sh --demo --build --non-interactive
       - name: Verify published ports and owner workflow
         run: |
-          python3 scripts/smoke-deployment.py --probe-url http://127.0.0.1:18081
+          python3 scripts/smoke-deployment.py
           python3 scripts/check-panel-compose.py --root "$PWD"
+          python3 -c 'import json; d=json.load(open(".yunlan.runtime.yaml")); assert set(d["services"])=={"site-admin","finance"}; assert [p["target"] for p in d["services"]["site-admin"]["ports"]]==[18080]'
       - name: Reproduce and migrate legacy multi-file labels
         run: |
           docker network create yunlan-ci-upstream
           printf '%s\n' '{"services":{"site-admin":{"networks":["default","ci_upstream"]}},"networks":{"ci_upstream":{"external":true,"name":"yunlan-ci-upstream"}}}' > .yunlan.compose.yaml
-          docker compose --env-file .env -f compose.yaml -f .yunlan.compose.yaml --profile probe up -d --no-build --force-recreate
-          python3 scripts/verify-deployment.py --mode demo --probe
+          docker compose --env-file .env -f compose.yaml -f .yunlan.compose.yaml up -d --no-build --force-recreate
+          python3 scripts/verify-deployment.py --mode demo
           python3 -c 'import json,subprocess; p=next(p for p in json.loads(subprocess.check_output(["docker","compose","ls","--all","--format","json"])) if p["Name"]=="yunlan"); assert "," in p["ConfigFiles"], "legacy multi-file labels not reproduced"'
           bash deploy.sh --demo --non-interactive
           python3 scripts/check-panel-compose.py --root "$PWD"
-          python3 scripts/smoke-deployment.py --probe-url http://127.0.0.1:18081
-      - name: Disable a legacy probe without leaving stale file labels
-        env:
-          LOGIN_PROBE_ENABLED: "false"
+          python3 scripts/smoke-deployment.py
+      - name: Remove a legacy probe orphan while preserving its data volume
         run: |
-          docker compose --env-file .env -f compose.yaml -f .yunlan.compose.yaml --profile probe up -d --no-build --force-recreate
+          cp .yunlan.runtime.yaml "$RUNNER_TEMP/yunlan-runtime-before-orphan.json"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path(".yunlan.runtime.yaml")
+          document = json.loads(path.read_text())
+          document["services"]["login-probe"] = {
+              "image": "alpine:3.22",
+              "command": ["sh", "-c", "echo legacy-data > /legacy/retained; sleep 600"],
+              "volumes": ["probe-data:/legacy"],
+          }
+          document.setdefault("volumes", {})["probe-data"] = {}
+          path.write_text(json.dumps(document))
+          PY
+          docker compose --env-file .env -f .yunlan.runtime.yaml up -d --no-deps login-probe
+          docker compose --env-file .env -f .yunlan.runtime.yaml exec -T login-probe sh -ec 'for attempt in 1 2 3 4 5; do test ! -f /legacy/retained || exit 0; sleep 1; done; exit 1'
+          cp "$RUNNER_TEMP/yunlan-runtime-before-orphan.json" .yunlan.runtime.yaml
           bash deploy.sh --demo --non-interactive
           test -z "$(docker ps -a --filter label=com.docker.compose.project=yunlan --filter label=com.docker.compose.service=login-probe --format '{{.ID}}')"
+          docker run --rm --network none --mount type=volume,source=yunlan_probe-data,target=/legacy,readonly alpine:3.22 test -f /legacy/retained
           python3 scripts/check-panel-compose.py --root "$PWD"
           python3 scripts/smoke-deployment.py
       - name: Install older Compose without wait-timeout
@@ -86,9 +104,9 @@ jobs:
           docker compose -f .yunlan.runtime.yaml config --quiet
           bash deploy.sh --demo --non-interactive
           docker compose -f .yunlan.runtime.yaml up -d --no-build --force-recreate
-          python3 scripts/verify-deployment.py --mode demo --probe --compose-file "$PWD/.yunlan.runtime.yaml"
+          python3 scripts/verify-deployment.py --mode demo --compose-file "$PWD/.yunlan.runtime.yaml"
           python3 scripts/check-panel-compose.py --root "$PWD"
-          python3 scripts/smoke-deployment.py --probe-url http://127.0.0.1:18081
+          python3 scripts/smoke-deployment.py
       - name: Show deployment diagnostics on failure
         if: failure()
         run: python3 scripts/deploy-diagnostics.py --root "$PWD" --stage CI --exit-code 1 -- --project-name yunlan -f "$PWD/.yunlan.runtime.yaml"
@@ -116,9 +134,6 @@ jobs:
           - component: yunlan-finance
             dockerfile: finance/Dockerfile
             suffix: "-finance"
-          - component: yunlan-probe
-            dockerfile: login-probe/Dockerfile
-            suffix: "-probe"
     steps:
       - uses: actions/checkout@v7
       - name: Resolve image name
@@ -165,9 +180,6 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      NEWAPI_UPSTREAM: http://127.0.0.1:18080
-      LOGIN_PROBE_ENABLED: "true"
     steps:
       - uses: actions/checkout@v7
       - name: Select an empty installation directory
@@ -177,13 +189,13 @@ jobs:
       - name: Verify installed revision and published images
         run: |
           test "$(git -C "$YUNLAN_INSTALL_DIR" rev-parse HEAD)" = "$GITHUB_SHA"
-          for service in site-admin finance login-probe; do
+          for service in site-admin finance; do
             container="$(docker ps --filter label=com.docker.compose.project=yunlan --filter "label=com.docker.compose.service=$service" --format '{{.ID}}')"
             revision="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")"
             test "$revision" = "$GITHUB_SHA"
           done
           python3 "$YUNLAN_INSTALL_DIR/scripts/check-panel-compose.py" --root "$YUNLAN_INSTALL_DIR"
-          python3 "$YUNLAN_INSTALL_DIR/scripts/smoke-deployment.py" --probe-url http://127.0.0.1:18081
+          python3 "$YUNLAN_INSTALL_DIR/scripts/smoke-deployment.py"
       - name: Show installation diagnostics on failure
         if: failure()
         run: python3 scripts/deploy-diagnostics.py --root "$YUNLAN_INSTALL_DIR" --stage published-install --exit-code 1 -- --project-name yunlan --project-directory "$YUNLAN_INSTALL_DIR" -f "$YUNLAN_INSTALL_DIR/.yunlan.runtime.yaml"

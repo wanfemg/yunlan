@@ -386,6 +386,9 @@ func (s *dashboardService) networkRetentionCleanupHTTP(c *gin.Context) {
 // A retained history can be complete for a recent window even after explicitly
 // clearing older observations. Include the preceding baseline in start.
 func (n *networkStore) historyCompleteFor(ctx context.Context, start int64) (bool, error) {
+	if start < n.service.logReadStart() {
+		return false, nil
+	}
 	if !n.service.config.NetworkHistoryComplete {
 		return false, nil
 	}

@@ -103,6 +103,10 @@ func (n *networkStore) visitFilteredNetworkEvents(ctx context.Context, filter ne
 }
 
 func (n *networkStore) visitFilteredNetworkEventsE(ctx context.Context, filter networkEventFilter, visit func(networkEvent) error) error {
+	filter.start, filter.end = n.service.clampLogWindow(filter.start, filter.end)
+	if filter.end > 0 && filter.start >= filter.end {
+		return nil
+	}
 	if err := n.ensure(ctx); err != nil {
 		return err
 	}
@@ -463,6 +467,10 @@ func projectNetworkInvestigationEvent(event networkEvent) networkIPDetailEvent {
 
 func (n *networkStore) networkInvestigationEventsPage(ctx context.Context, filter networkEventFilter, offset, limit int) ([]networkIPDetailEvent, error) {
 	result := []networkIPDetailEvent{}
+	filter.start, filter.end = n.service.clampLogWindow(filter.start, filter.end)
+	if filter.start >= filter.end {
+		return result, nil
+	}
 	if n.service.config.Mode == "demo" {
 		events, err := n.filteredNetworkEvents(ctx, filter)
 		if err != nil {
@@ -615,11 +623,13 @@ func (s *dashboardService) ipDetailsHTTP(c *gin.Context) {
 		}
 	}
 	filter := networkEventFilter{source: source, start: start, end: end, userID: userID, tokenID: tokenID, ip: ip}
+	filter.start, filter.end = s.clampLogWindow(filter.start, filter.end)
+	start, end = filter.start, filter.end
 	selected := newNetworkInvestigationBucket()
 	byUser, byToken := map[int64]*networkInvestigationBucket{}, map[int64]*networkInvestigationBucket{}
 	byDevice := map[string]*networkInvestigationBucket{}
 	sources := []networkIPDetailSource{}
-	for _, currentSource := range []string{networkSourceCall, networkSourceLogin, networkSourceRegistration} {
+	for _, currentSource := range []string{networkSourceCall, networkSourceLogin} {
 		if tokenID > 0 && currentSource != networkSourceCall {
 			sources = append(sources, networkIPDetailSource{Source: currentSource, Applicable: false})
 			continue
@@ -727,13 +737,13 @@ func (s *dashboardService) ipDetailsHTTP(c *gin.Context) {
 		warnings = append(warnings, "IP 网络画像暂不可用，已保留活动记录。")
 	}
 	if source != networkSourceCall {
-		warnings = append(warnings, "登录与注册历史覆盖率尚未测量；无观测记录不代表没有认证行为。")
+		warnings = append(warnings, "登录历史覆盖率尚未测量；无观测记录不代表没有认证行为。")
 	}
 	metadata, metadataErr := s.network.Metadata(ctx)
 	if metadataErr != nil {
 		metadata = map[string]any{
 			"history_complete": s.config.NetworkHistoryComplete, "history_scope": "api_call_only",
-			"probe_history_complete": false, "metadata_available": false,
+			"login_history_complete": false, "metadata_available": false,
 		}
 		warnings = append(warnings, "采集状态元信息暂不可用，历史完整性无法进一步核实。")
 	} else {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Activity, ChevronDown, Fingerprint, Globe, Info, Loader2, LogIn, Monitor, RefreshCw, UserPlus, UserX,
+  Activity, ChevronDown, Globe, Info, Loader2, LogIn, Monitor, RefreshCw, UserX,
 } from 'lucide-react'
 import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { useIPDetails } from './IPDetailsContext'
@@ -29,7 +29,7 @@ type IPInfo = {
 }
 type Observation = {
   id: string
-  source: 'api_call' | 'login' | 'registration'
+  source: 'api_call' | 'login'
   occurred_at: number
   ip: string
   result: string
@@ -46,7 +46,6 @@ type ObservedDevice = {
   first_seen_at: number
   last_seen_at: number
   login_count: number
-  registration_count: number
   successes: number
   failures: number
   ips: string[]
@@ -60,16 +59,14 @@ type ObservationsData = {
   window_end: number
   timezone: string
   history_complete: boolean
-  coverage?: { api_call: boolean; login: boolean; registration: boolean }
+  coverage?: { api_call: boolean; login: boolean }
   latest_login: Observation | null
   latest_call: Observation | null
-  latest_registration: Observation | null
   logins: Observation[]
   calls: Observation[]
-  registrations: Observation[]
   unverified_attempts: Observation[]
   devices: ObservedDevice[]
-  totals: { login: number; call: number; registration: number; unverified_attempts: number; devices: number }
+  totals: { login: number; call: number; unverified_attempts: number; devices: number }
   limit: number
 }
 type Snapshot = {
@@ -83,6 +80,7 @@ type Props = {
   userId: number
   username: string
   tokenVersion?: number
+  range?: { start: number; end: number }
   onUnauthorized: () => void
 }
 type ObservationScope = { userId: number; start: number; end: number }
@@ -97,7 +95,7 @@ const networkNames: Record<string, string> = {
   non_residential: '非住宅出口（机房 / 代理）',
 }
 const methodNames: Record<string, string> = {
-  password: '密码', github: 'GitHub', wechat: '微信', telegram: 'Telegram',
+  password: '密码', '2fa': '二次验证', passkey: 'Passkey', github: 'GitHub', wechat: '微信', telegram: 'Telegram',
   discord: 'Discord', oidc: 'OIDC', linux_do: 'LinuxDO',
 }
 const deviceFields = [
@@ -146,7 +144,7 @@ function ObservationIP({ observation, scope, className }: {
   const { openIP } = useIPDetails()
   const valid = Boolean(observation.ip) && observation.ip_info?.address_class !== 'invalid'
   if (!valid) return <code className={className}>{observation.ip || '未记录 IP'}</code>
-  return <button type="button" className="ip-inline-button" aria-label={`查看 ${observation.ip} 的${observation.source === 'api_call' ? '调用' : observation.source === 'registration' ? '注册' : '登录'} IP 分析`} onClick={event => {
+  return <button type="button" className="ip-inline-button" aria-label={`查看 ${observation.ip} 的${observation.source === 'api_call' ? '调用' : '登录'} IP 分析`} onClick={event => {
     event.preventDefault()
     event.stopPropagation()
     openIP({
@@ -222,12 +220,12 @@ function AuthenticationTimeline({ observations, timezone, unverified = false, sc
   unverified?: boolean
   scope: ObservationScope
 }) {
-  return <ScrollRegion label={unverified ? '未认证用户名失败尝试，可上下滚动' : '登录与注册轨迹，可上下滚动'} size="md" fixed className="um-records-scroll">
+  return <ScrollRegion label={unverified ? '未认证用户名失败尝试，可上下滚动' : '登录轨迹，可上下滚动'} size="md" fixed className="um-records-scroll">
     <ol className="um-auth-list">
       {observations.map(observation => <li key={`${observation.source}:${observation.id}`}>
         <details className="um-auth-record">
           <summary>
-            <span className="um-auth-time">{time(observation.occurred_at, timezone)}<small>{unverified ? `${observation.source === 'registration' ? '注册' : '登录'}用户名尝试` : observation.source === 'registration' ? '注册' : methodNames[observation.method ?? ''] || '登录'}</small></span>
+            <span className="um-auth-time">{time(observation.occurred_at, timezone)}<small>{unverified ? '登录用户名尝试' : methodNames[observation.method ?? ''] || '登录'}</small></span>
             <ObservationResult result={observation.result} />
             <span className="um-auth-ip"><ObservationIP observation={observation} scope={scope} /><small>{location(observation.ip_info)}</small></span>
             <ChevronDown className="um-record-chevron h-4 w-4" aria-hidden="true" />
@@ -236,8 +234,8 @@ function AuthenticationTimeline({ observations, timezone, unverified = false, sc
             <div className="grid min-w-0 gap-4 sm:grid-cols-2"><IPIdentity observation={observation} scope={scope} /><IPProperties info={observation.ip_info} /></div>
             <div className="space-y-2 border-t pt-3 text-xs text-muted-foreground">
               <p>认证方式：{observation.method ? methodNames[observation.method] ?? observation.method : '未记录'}</p>
-              <p className="break-all">浏览器标识：{observation.browser_id || '探针未记录'}</p>
-              <dl className="um-observation-device-fields">{deviceFields.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{observation.device?.[key] || '未观测'}</dd></div>)}</dl>
+              {observation.browser_id && <p className="break-all">历史浏览器标识：{observation.browser_id}</p>}
+              <dl className="um-observation-device-fields">{deviceFields.filter(([key]) => observation.device?.[key]).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{observation.device[key]}</dd></div>)}</dl>
               {observation.user_agent && <details className="um-network-details"><summary>User-Agent<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><p className="mt-2 break-all leading-relaxed">{observation.user_agent}</p></details>}
             </div>
           </div>
@@ -254,7 +252,7 @@ function DeviceObservations({ devices, timezone, scope, observations }: {
   observations: Observation[]
 }) {
   const { openIP } = useIPDetails()
-  return <ScrollRegion label="设备指纹与关联 IP，可上下滚动" size="md" fixed className="um-records-scroll">
+  return <ScrollRegion label="历史浏览器标识与关联 IP，可上下滚动" size="md" fixed className="um-records-scroll">
     <div className="um-device-grid">
       {devices.map(device => <details key={device.browser_id} className="um-device-record">
         <summary><Monitor className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" /><span className="min-w-0 flex-1"><strong>{[device.device?.browser, device.device?.platform].filter(Boolean).join(' · ') || '未观测浏览器与系统'}</strong><code title={device.browser_id}>{device.browser_id}</code><small>最近出现 {time(device.last_seen_at, timezone)} · {count(device.ips?.length)} 个 IP</small></span><ChevronDown className="um-record-chevron h-4 w-4 shrink-0" aria-hidden="true" /></summary>
@@ -264,11 +262,11 @@ function DeviceObservations({ devices, timezone, scope, observations }: {
             {deviceFields.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{device.device?.[key] || '未观测'}</dd></div>)}
             <div><dt>本窗口首次出现</dt><dd>{time(device.first_seen_at, timezone)}</dd></div><div><dt>最近出现</dt><dd>{time(device.last_seen_at, timezone)}</dd></div>
           </dl>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>登录 {count(device.login_count)}</span><span>注册 {count(device.registration_count)}</span><span>成功 {count(device.successes)}</span><span>失败 {count(device.failures)}</span></div>
-          <div className="border-t pt-3"><p className="mb-2 text-xs text-muted-foreground">关联登录 / 注册 IP</p>
-            {device.ips?.length ? <div className="um-device-ips" tabIndex={0} role="region" aria-label="该设备关联登录及注册 IP">{device.ips.map(ip => {
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>登录 {count(device.login_count)}</span><span>成功 {count(device.successes)}</span><span>失败 {count(device.failures)}</span></div>
+          <div className="border-t pt-3"><p className="mb-2 text-xs text-muted-foreground">关联登录 IP</p>
+            {device.ips?.length ? <div className="um-device-ips" tabIndex={0} role="region" aria-label="该设备关联登录 IP">{device.ips.map(ip => {
               const event = observations.find(item => item.ip === ip && item.browser_id === device.browser_id && item.identity === 'verified' && item.source !== 'api_call')
-              const source = event?.source ?? (device.login_count > 0 && device.registration_count === 0 ? 'login' : device.registration_count > 0 && device.login_count === 0 ? 'registration' : undefined)
+              const source = event?.source ?? (device.login_count > 0 ? 'login' : undefined)
               return source ? <button key={ip} type="button" className="ip-inline-button" aria-label={`查看设备关联 IP ${ip}`} onClick={() => openIP({ ip, source, period: '30d', userId: scope.userId, start: scope.start, end: scope.end })}><code>{ip}</code></button> : <code key={ip}>{ip}</code>
             })}</div> : <p className="text-xs text-muted-foreground">未记录 IP</p>}
           </div>
@@ -276,6 +274,26 @@ function DeviceObservations({ devices, timezone, scope, observations }: {
         </div>
       </details>)}
     </div>
+  </ScrollRegion>
+}
+
+function LoginClients({ observations, timezone, scope }: {
+  observations: Observation[]
+  timezone: string
+  scope: ObservationScope
+}) {
+  return <ScrollRegion label="登录客户端记录，可上下滚动" size="md" fixed className="um-records-scroll">
+    <ol className="um-auth-list">{observations.map(observation => <li key={observation.id}>
+      <details className="um-auth-record">
+        <summary>
+          <span className="um-auth-time">{time(observation.occurred_at, timezone)}<small>{methodNames[observation.method ?? ''] || observation.method || '登录'}</small></span>
+          <Monitor className="h-4 w-4 text-primary" aria-hidden="true" />
+          <span className="um-auth-ip"><ObservationIP observation={observation} scope={scope} /><small>{[observation.device?.browser, observation.device?.platform].filter(Boolean).join(' · ') || 'User-Agent'}</small></span>
+          <ChevronDown className="um-record-chevron h-4 w-4" aria-hidden="true" />
+        </summary>
+        <div className="um-auth-expanded"><p className="break-all text-xs leading-relaxed">{observation.user_agent}</p></div>
+      </details>
+    </li>)}</ol>
   </ScrollRegion>
 }
 
@@ -306,19 +324,19 @@ function validateData(data: ObservationsData, userId: number) {
   if (!data || data.user_id !== userId || !Number.isFinite(data.as_of) ||
     !Number.isFinite(data.window_start) || !Number.isFinite(data.window_end) || data.window_end <= data.window_start ||
     !data.totals || !Number.isInteger(data.limit) || data.limit < 1 ||
-    ![data.logins, data.calls, data.registrations, data.unverified_attempts, data.devices].every(Array.isArray)) {
+    ![data.logins, data.calls, data.unverified_attempts, data.devices].every(Array.isArray)) {
     throw new ApiError('登录观测数据与当前用户不一致，请重新读取。', 503)
   }
   new Intl.DateTimeFormat('zh-CN', { timeZone: data.timezone }).format()
 }
 
-export function UserLoginObservations({ userId, username, tokenVersion = 0, onUnauthorized }: Props) {
+export function UserLoginObservations({ userId, username, tokenVersion = 0, range, onUnauthorized }: Props) {
   const [revision, setRevision] = useState(0)
   const [recordsTab, setRecordsTab] = useState('logins')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const requestSerial = useRef(0)
   const sessionToken = sessionStorage.getItem('siteadmin-token')
-  const scope = JSON.stringify([userId, username, tokenVersion, revision])
+  const scope = JSON.stringify([userId, username, tokenVersion, revision, range?.start, range?.end])
 
   useEffect(() => { setRecordsTab('logins') }, [userId, tokenVersion])
 
@@ -333,7 +351,8 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, onUn
     setSnapshot(null)
     const isCurrent = () => !controller.signal.aborted && requestSerial.current === serial &&
       sessionStorage.getItem('siteadmin-token') === sessionToken
-    void requestJSON<ObservationsData>(`/api/users/${userId}/observations`, {}, controller.signal).then(data => {
+    const query = range ? `?start=${range.start}&end=${range.end}` : ''
+    void requestJSON<ObservationsData>(`/api/users/${userId}/observations${query}`, {}, controller.signal).then(data => {
       if (!isCurrent()) return
       validateData(data, userId)
       setSnapshot({ scope, sessionToken, data })
@@ -357,19 +376,18 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, onUn
   const limit = Math.min(data?.limit ?? 20, 20)
   const logins = data?.logins.filter(item => item.identity === 'verified' && item.source === 'login').slice(0, limit) ?? []
   const calls = data?.calls.filter(item => item.identity === 'verified' && item.source === 'api_call').slice(0, limit) ?? []
-  const registrations = data?.registrations.filter(item => item.identity === 'verified' && item.source === 'registration').slice(0, limit) ?? []
   const attempts = data?.unverified_attempts.filter(item => item.identity === 'unverified_account_attempt' && item.result === 'failure' && item.source !== 'api_call').slice(0, limit) ?? []
   const devices = data?.devices.slice(0, limit) ?? []
+  const loginClients = logins.filter(item => item.user_agent)
   const latestLogin = data?.latest_login?.identity === 'verified' && data.latest_login.source === 'login' && data.latest_login.result === 'success' ? data.latest_login : null
   const latestCall = data?.latest_call?.identity === 'verified' && data.latest_call.source === 'api_call' ? data.latest_call : null
-  const latestRegistration = data?.latest_registration?.identity === 'verified' && data.latest_registration.source === 'registration' && data.latest_registration.result === 'success' ? data.latest_registration : null
   const observationScope = { userId, start: data?.window_start ?? 0, end: data?.window_end ?? 0 }
 
   return <section className="um-observations um-detail um-detail--login min-w-0 space-y-4" aria-label={`${username || `用户 #${userId}`} 的登录与调用观测`}>
     <div className="um-detail-section um-detail-section--login">
       <header>
         <h4>登录与设备观测</h4>
-        <p>登录、注册、调用出口和设备指纹分别记录</p>
+        <p>NewAPI 原生成功登录审计、调用出口与历史观测分开显示{range ? ' · 沿用关联分析窗口' : ''}</p>
       </header>
       <div className="um-detail-section-toolbar">
         <span className="um-detail-section-user">{username || `用户 #${userId}`}</span>
@@ -388,15 +406,14 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, onUn
               <p>观测范围：{time(data.window_start, timezone)} — {time(data.window_end, timezone)} · {timezone}</p>
               <p className="mt-1">更新于 {time(data.as_of, timezone)}；各类列表展示最近 {limit} 条，数量为整个观测窗口的累计。</p>
             </div>
-            <div className="grid min-w-0 gap-3 xl:grid-cols-3">
-              <LatestObservationCard title="最近成功登录 IP" description="近 30 天内探针观测到的最近一次成功登录" observation={latestLogin} empty="探针在当前窗口尚未观测到成功登录。" timezone={timezone} Icon={LogIn} scope={observationScope} />
-              <LatestObservationCard title="最近调用 IP" description="近 30 天内最近一次调用，包含成功与失败；表示应用出口" observation={latestCall} empty="当前窗口尚无已导入的调用记录。" timezone={timezone} Icon={Globe} scope={observationScope} />
-              <LatestObservationCard title="注册 IP" description="近 30 天内探针观测到的最近一次成功注册" observation={latestRegistration} empty="探针在当前窗口尚未观测到成功注册，历史注册 IP 可能未采集。" timezone={timezone} Icon={UserPlus} scope={observationScope} />
+            <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+              <LatestObservationCard title="最近成功登录 IP" description={`${range ? '当前关联窗口' : '近 30 天'}内原生审计或已有历史中的最近一次成功登录`} observation={latestLogin} empty="当前窗口没有已同步的成功登录审计。" timezone={timezone} Icon={LogIn} scope={observationScope} />
+              <LatestObservationCard title="最近调用 IP" description={`${range ? '当前关联窗口' : '近 30 天'}内最近一次调用，包含成功与失败；表示应用出口`} observation={latestCall} empty="当前窗口尚无已导入的调用记录。" timezone={timezone} Icon={Globe} scope={observationScope} />
             </div>
             <details className="um-observation-scope rounded-lg border bg-muted/20 text-xs leading-relaxed text-muted-foreground">
               <summary><Info className="h-4 w-4 shrink-0" /><span>来源与统计口径</span><ChevronDown className="um-record-chevron ml-auto h-4 w-4" aria-hidden="true" /></summary><div className="space-y-1.5 px-3 pb-3">
                 <p>调用 IP 可能属于服务器、应用或代理出口，不能据此推断用户登录位置。内网、未知归属地及代理属性单独显示，均不直接代表恶意。</p>
-                <p>调用历史：{(data.coverage?.api_call ?? data.history_complete) ? '已声明导入完整' : '覆盖完整性未确认'}。登录与注册仅代表探针已观测范围；无记录不代表从未发生。</p>
+                <p>调用历史：{(data.coverage?.api_call ?? data.history_complete) ? '已声明导入完整' : '覆盖完整性未确认'}。登录来自 NewAPI 原生成功审计及已保存历史；失败尝试和稳定设备指纹不由原生审计提供。无记录不代表从未发生。</p>
               </div>
             </details>
             <Card className="um-observation-records min-w-0 shadow-none">
@@ -409,15 +426,13 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, onUn
                   <div className="um-observation-tab-strip"><TabsList className="w-max gap-1" aria-label="登录与调用观测记录类型">
                     <TabsTrigger value="logins" className="gap-1.5"><LogIn className="h-3.5 w-3.5" />登录记录<span className="um-record-total">{count(data.totals.login)}</span></TabsTrigger>
                     <TabsTrigger value="calls" className="gap-1.5"><Activity className="h-3.5 w-3.5" />调用轨迹<span className="um-record-total">{count(data.totals.call)}</span></TabsTrigger>
-                    <TabsTrigger value="devices" className="gap-1.5"><Fingerprint className="h-3.5 w-3.5" />设备指纹<span className="um-record-total">{count(data.totals.devices)}</span></TabsTrigger>
-                    <TabsTrigger value="registrations" className="gap-1.5"><UserPlus className="h-3.5 w-3.5" />注册观测<span className="um-record-total">{count(data.totals.registration)}</span></TabsTrigger>
-                    <TabsTrigger value="attempts" className="gap-1.5"><UserX className="h-3.5 w-3.5" />未认证尝试<span className="um-record-total">{count(data.totals.unverified_attempts)}</span></TabsTrigger>
+                    <TabsTrigger value="devices" className="gap-1.5"><Monitor className="h-3.5 w-3.5" />登录客户端</TabsTrigger>
+                    <TabsTrigger value="attempts" className="gap-1.5"><UserX className="h-3.5 w-3.5" />历史尝试<span className="um-record-total">{count(data.totals.unverified_attempts)}</span></TabsTrigger>
                   </TabsList></div>
-                  <TabsContent value="logins" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">已验证关联当前账号的登录记录。成功、失败和待确认分别展示。</p>{logins.length ? <AuthenticationTimeline observations={logins} timezone={timezone} scope={observationScope} /> : <EmptyObservation>探针尚未观测到已验证关联该账号的登录记录。</EmptyObservation>}</TabsContent>
+                  <TabsContent value="logins" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">NewAPI 原生审计只记录成功登录；已有历史记录保留各自结果。</p>{logins.length ? <AuthenticationTimeline observations={logins} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前窗口没有该账号已同步的登录审计。</EmptyObservation>}</TabsContent>
                   <TabsContent value="calls" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">调用出口来自使用日志，独立于登录设备，不并入浏览器指纹。</p>{calls.length ? <CallObservations observations={calls} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前窗口尚无该账号已导入的调用日志。</EmptyObservation>}</TabsContent>
-                  <TabsContent value="devices" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">BrowserID 是浏览器标识，并非硬件身份；同一设备可能产生多个标识，多个使用者也可能共享浏览器。仅展示探针实际记录的字段。</p>{devices.length ? <DeviceObservations devices={devices} timezone={timezone} scope={observationScope} observations={[...logins, ...registrations]} /> : <EmptyObservation>探针尚未观测到该账号的浏览器标识或设备字段。</EmptyObservation>}</TabsContent>
-                  <TabsContent value="registrations" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">已关联当前账号的注册事件，未采集的历史注册 IP 不会补造。</p>{registrations.length ? <AuthenticationTimeline observations={registrations} timezone={timezone} scope={observationScope} /> : <EmptyObservation>探针尚未观测到该账号的注册事件。</EmptyObservation>}</TabsContent>
-                  <TabsContent value="attempts" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">输入了该用户名但未完成身份认证的失败尝试，不代表账号本人发起，不计入已验证登录、设备指纹或调用活跃。</p>{attempts.length ? <AuthenticationTimeline observations={attempts} timezone={timezone} scope={observationScope} unverified /> : <EmptyObservation>当前窗口未观测到匹配该用户名的未认证失败尝试。</EmptyObservation>}</TabsContent>
+                  <TabsContent value="devices" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">客户端来自每次登录记录的 User-Agent，相同 User-Agent 不代表同一设备。NewAPI 原生审计不提供稳定浏览器标识。</p>{loginClients.length ? <LoginClients observations={loginClients} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前登录记录未提供 User-Agent。</EmptyObservation>}{devices.length > 0 && <details className="um-network-details"><summary>历史浏览器标识观测<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><div className="pt-3"><DeviceObservations devices={devices} timezone={timezone} scope={observationScope} observations={logins} /></div></details>}</TabsContent>
+                  <TabsContent value="attempts" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">NewAPI 原生审计不记录失败登录，仅展示已有未认证尝试；输入该用户名不代表账号本人发起。</p>{attempts.length ? <AuthenticationTimeline observations={attempts} timezone={timezone} scope={observationScope} unverified /> : <EmptyObservation>原生审计不提供失败尝试，当前没有已保存的历史记录。</EmptyObservation>}</TabsContent>
                 </Tabs>
               </CardContent>
             </Card>

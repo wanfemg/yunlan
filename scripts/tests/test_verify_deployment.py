@@ -62,7 +62,7 @@ class FakeDocker:
 
 
 class VerificationTests(unittest.TestCase):
-    def run_verifier(self, docker, *, timeout=2, mode="demo", probe=False, compose_file=None):
+    def run_verifier(self, docker, *, timeout=2, mode="demo", compose_file=None):
         now = [0.0]
         messages = []
 
@@ -73,7 +73,7 @@ class VerificationTests(unittest.TestCase):
                 patch.object(verification.time, "monotonic", side_effect=lambda: now[0]), \
                 patch.object(verification.time, "sleep", side_effect=sleep):
             verification.verify_deployment(
-                "yunlan", timeout, mode=mode, probe=probe, report=messages.append,
+                "yunlan", timeout, mode=mode, report=messages.append,
                 compose_file=compose_file,
             )
         return messages
@@ -151,9 +151,12 @@ class VerificationTests(unittest.TestCase):
         connection_script = next(script for script in scripts if "/connections/check" in script)
         self.assertIn("${ADMIN_TOKEN", connection_script)
 
-    def test_probe_profile_requires_probe_container(self):
-        with self.assertRaisesRegex(verification.VerificationError, "login-probe"):
-            self.run_verifier(FakeDocker(), probe=True)
+    def test_residual_legacy_probe_prevents_false_deployment_success(self):
+        with self.assertRaisesRegex(verification.VerificationError, "孤立容器"):
+            self.run_verifier(FakeDocker([
+                container("site-admin"), container("finance"),
+                container("login-probe", running=False, status="exited"),
+            ]))
 
     def test_container_labels_are_verified_after_inspect(self):
         foreign = container("finance")

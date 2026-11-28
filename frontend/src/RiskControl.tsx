@@ -20,6 +20,8 @@ import { UserIdentityButton } from './components/UserIdentityButton'
 import RiskIPMonitor from './RiskIPMonitor'
 import RiskRealtimeRanking from './RiskRealtimeRanking'
 import RiskUserCard from './RiskUserCard'
+import AccountMatrix from './AccountMatrix'
+import { useIPDetails } from './IPDetailsContext'
 import { defaultReviewRules, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
 import type { ManualRiskReview, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
 import './risk-control.css'
@@ -65,10 +67,8 @@ type Features = {
   attempted_account_failures: number
   pending_logins: number
   new_browser_logins: number
-  registration_successes: number
   call_ips: string[]
   login_ips: string[]
-  registration_ips: string[]
   failure_rate?: number
   previous_failure_rate?: number
   failure_baseline_available?: boolean
@@ -202,21 +202,6 @@ type BannedUser = {
   owned: boolean
   last_action: RiskAction | null
 }
-type AccountMatrixMember = {
-  user: { id: number; username: string; display_name?: string; email?: string; group?: string }
-  browser_ids?: string[]; login_ips?: string[]; call_ips?: string[]; token_ids?: string[]; inviter_id?: number
-}
-type AccountMatrixGroup = {
-  id: string; strength: 'high' | 'medium'; level: string; reason: string
-  members: AccountMatrixMember[]; evidence: { type: string; strength: string; description: string }[]
-  total_users?: number; truncated?: boolean
-}
-type AccountMatrixData = {
-  as_of: number; window_start: number; history_complete: boolean
-  groups: AccountMatrixGroup[]; warnings: string[]
-  total_groups?: number; truncated?: boolean
-}
-
 const PAGE_SIZE = 15
 const NOTE_LIMIT = 255
 const scanSchedules = [
@@ -263,7 +248,7 @@ const workspaceTabs: { id: Tab; label: string; icon: typeof Activity }[] = [
   { id: 'ai', label: 'AI 审核', icon: ShieldAlert },
 ]
 const historyLabels: Record<HistoryTab, string> = { assessments: '账号评估', jobs: '扫描批次', actions: '处置记录', audit: '审计日志' }
-const sourceLabels: Record<string, string> = { api_call: 'API 调用', login: '用户登录', registration: '用户注册', login_registration: '成功登录 / 注册' }
+const sourceLabels: Record<string, string> = { api_call: 'API 调用', login: '用户登录', login_registration: '历史登录关联' }
 const actionLabels: Record<string, string> = { observe: '持续观察', review: '人工复核', ban: '封禁账号', unban: '解除封禁', soft_delete: '注销用户', hard_delete: '彻底删除用户', purge_deleted: '清理已注销账号' }
 const operatorLabels: Record<string, string> = { admin: '管理员', 'risk-scan': '风控自动扫描' }
 const stateLabels: Record<string, string> = {
@@ -417,14 +402,16 @@ function aiCredentialScope(raw: string) {
   }
 }
 
-function FeatureList({ title, icon, rows, exits }: {
+function FeatureList({ title, icon, rows, exits, source, userId, range }: {
   title: string; icon: ReactNode; rows: [string, ReactNode][]; exits?: string[]
+  source: 'api_call' | 'login'; userId: number; range: { start: number; end: number }
 }) {
+  const { openIP } = useIPDetails()
   return <section className="min-w-0 space-y-3">
     <h3 className="flex items-center gap-2 text-sm font-semibold">{icon}{title}</h3>
     <dl className="rc-feature-list">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <ScrollRegion label={`${title}已观测 IP`} size="sm" fixed className="rc-feature-exits">
-      <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">{exits?.length ? exits.map(ip => <code key={ip} className="max-w-full break-all rounded bg-muted px-2 py-1">{ip}</code>) : <span>暂无已观测出口</span>}</div>
+      <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">{exits?.length ? exits.map(ip => <button key={ip} type="button" className="ip-inline-button max-w-full break-all font-mono" onClick={() => openIP({ ip, source, userId, ...range, period: 'custom' })}>{ip}</button>) : <span>暂无已观测出口</span>}</div>
     </ScrollRegion>
   </section>
 }
@@ -443,8 +430,8 @@ function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved
     <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">{time(value.window_start)} — {time(value.window_end)}<span>规则版本 v{value.rule_version}</span></p>
     {!!value.history_coverage_start && <p className="text-xs leading-relaxed text-muted-foreground">完整性检查包含上一基线窗口：需覆盖 {time(value.history_coverage_start)} 至 {time(value.window_end)}。保留清理截断该范围时，仅提供人工复核。</p>}
     {!value.history_complete && <Notice kind="warning">调用历史尚未确认完整；当前分数不代表账号安全结论，自动处置已抑制。</Notice>}
-    <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-      <FeatureList title="API 调用" icon={<Activity size={16} />} exits={f.call_ips} rows={[
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+      <FeatureList title="API 调用" source="api_call" userId={value.user_id} range={{ start: value.window_start, end: value.window_end }} icon={<Activity size={16} />} exits={f.call_ips} rows={[
         ['调用次数', count(f.calls)], ['上一窗口', count(f.previous_calls)],
         ['成功 / 失败', `${count(f.successful_calls)} / ${count(f.failed_calls)}`],
         ['峰值 RPM', count(f.peak_rpm)], ['令牌每分钟最多出口', count(f.max_token_minute_ips)],
@@ -453,18 +440,13 @@ function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved
         ['失败率 / 上一窗口', `${((f.failure_rate ?? 0) * 100).toFixed(1)}% / ${((f.previous_failure_rate ?? 0) * 100).toFixed(1)}%`],
         ['额度消耗增幅', f.previous_quota > 0 ? `${Number(f.quota_burst_ratio ?? 0).toFixed(2)} 倍` : '基线不足'],
       ]} />
-      <FeatureList title="用户登录" icon={<KeyRound size={16} />} exits={f.login_ips} rows={[
+      <FeatureList title="用户登录" source="login" userId={value.user_id} range={{ start: value.window_start, end: value.window_end }} icon={<KeyRound size={16} />} exits={f.login_ips} rows={[
         ['成功登录', count(f.login_successes)], ['认证失败', count(f.login_failures)],
         ['未认证账号尝试', count(f.attempted_account_failures)], ['待二次验证', count(f.pending_logins)],
         ['未见过的浏览器', count(f.new_browser_logins)],
       ]} />
-      <FeatureList title="用户注册" icon={<ShieldCheck size={16} />} exits={f.registration_ips} rows={[
-        ['注册成功', count(f.registration_successes)], ['观测出口', count(f.registration_ips?.length ?? 0)],
-        ['历史基线', f.baseline_available ? '已有调用基线' : '尚未建立'],
-        ['自动处置资格', value.auto_eligible ? '规则条件已满足' : '不满足自动条件'],
-      ]} />
     </div>
-    <RiskRelatedEvidence evidence={value.related_evidence} truncated={value.related_evidence_truncated} onViewUser={onViewUser} />
+    <RiskRelatedEvidence evidence={value.related_evidence} truncated={value.related_evidence_truncated} onViewUser={onViewUser} range={{ start: value.window_start, end: value.window_end }} />
     {!!f.model_failures?.length && <section className="space-y-3"><h4 className="text-sm font-semibold">模型调用质量与基线</h4><Table className="min-w-[560px]" containerClassName="scroll-region scroll-region--sm" containerLabel="模型失败率与上一窗口基线"><TableHeader><TableRow>{['模型', '当前调用 / 失败', '当前失败率', '上一窗口调用 / 失败', '上一窗口失败率'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{f.model_failures.map(model => <TableRow key={model.model}><TableCell className="max-w-64 break-all font-medium">{model.model}</TableCell><TableCell>{count(model.calls)} / {count(model.failures)}</TableCell><TableCell>{(model.failure_rate * 100).toFixed(1)}%</TableCell><TableCell>{count(model.previous_calls)} / {count(model.previous_failures)}</TableCell><TableCell>{model.previous_calls ? `${(model.previous_failure_rate * 100).toFixed(1)}%` : '样本不足'}</TableCell></TableRow>)}</TableBody></Table>{value.model_failures_truncated && <p className="text-xs text-amber-600">按失败次数显示前 20 个模型，规则计算覆盖全部模型。</p>}</section>}
     <div className="space-y-3 border-t pt-4">
       <h4 className="flex items-center gap-2 text-sm font-semibold">命中证据 <Badge variant="secondary">{value.findings?.length ?? 0}</Badge></h4>
@@ -521,9 +503,6 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   const [candidates, setCandidates] = useState<CandidatePage | null>(null)
   const [candidateLoading, setCandidateLoading] = useState(!UI_PREVIEW_ONLY)
   const [candidateError, setCandidateError] = useState('')
-  const [matrix, setMatrix] = useState<AccountMatrixData | null>(null)
-  const [matrixLoading, setMatrixLoading] = useState(!UI_PREVIEW_ONLY)
-  const [matrixError, setMatrixError] = useState('')
   const [config, setConfig] = useState<RiskConfig | null>(null)
   const [draft, setDraft] = useState<RiskConfig | null>(() => UI_PREVIEW_ONLY ? previewConfigDraft() : null)
   const [whitelistDraft, setWhitelistDraft] = useState('')
@@ -755,25 +734,6 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       .finally(() => { if (!controller.signal.aborted) setBansLoading(false) })
     return () => controller.abort()
   }, [tab, banView, banSearch, banPage, tokenVersion, revision, report])
-
-  useEffect(() => {
-    if (UI_PREVIEW_ONLY || tab !== 'matrix') {
-      if (tab !== 'matrix') { setMatrixLoading(false); setMatrixError('') }
-      return
-    }
-    const controller = new AbortController()
-    setMatrixLoading(true)
-    setMatrixError('')
-    void requestJSON<AccountMatrixData>('/api/risk/account-matrix', {}, controller.signal)
-      .then(data => { if (!controller.signal.aborted) setMatrix(data) })
-      .catch(cause => {
-        if (controller.signal.aborted) return
-        setMatrix(null)
-        setMatrixError(report(cause))
-      })
-      .finally(() => { if (!controller.signal.aborted) setMatrixLoading(false) })
-    return () => controller.abort()
-  }, [tab, tokenVersion, revision, report])
 
   useEffect(() => {
     if (UI_PREVIEW_ONLY || tab !== 'ai') return
@@ -1453,23 +1413,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     <Tabs value={tab} onValueChange={value => chooseTab(value as Tab)} className="min-w-0 space-y-6">
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
-      <TabsContent value="matrix" className="mt-0">
-        <Card className="min-w-0 overflow-hidden">
-          <CardHeader className="border-b py-4"><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-lg">账号矩阵</CardTitle><Badge variant={matrix?.groups.length ? 'warning' : 'secondary'}>{matrixLoading ? '读取中' : count(matrix?.total_groups ?? matrix?.groups.length)}</Badge></div></CardHeader>
-          <CardContent className="space-y-4 p-4 sm:p-6">
-            <p className="text-xs leading-relaxed text-muted-foreground">按已验证 BrowserID 和共享令牌将近 7 天账号分成证据组。矩阵只描述观测关联，不证明同一自然人；默认建议人工复核。</p>
-            {matrixError && <Notice kind="error">{matrixError}</Notice>}
-            {matrix?.warnings.map(warning => <Notice key={warning} kind="warning">{warning}</Notice>)}
-            {matrixLoading ? <div className="flex min-h-56 items-center justify-center gap-2 text-muted-foreground"><LoaderCircle className="h-5 w-5 animate-spin" />正在读取账号矩阵...</div>
-              : matrix?.groups.length ? <ScrollRegion label="账号矩阵证据组" size="lg" fixed><div className="space-y-4">{matrix.groups.map(group => <article key={group.id} className="rounded-xl border bg-muted/20 p-4">
-                <div className="flex flex-wrap items-center gap-2"><strong className="rounded-full border bg-background px-3 py-1 font-mono text-xs">{group.id}</strong><Badge variant={group.strength === 'high' ? 'destructive' : 'warning'}>{group.strength === 'high' ? '强证据' : '中证据'}</Badge><Badge variant="secondary">{group.total_users ?? group.members.length} 个账号</Badge>{group.truncated && <Badge variant="outline">当前展示 {group.members.length} 个</Badge>}</div>
-                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{group.reason}</p>
-                <div className="mt-3 overflow-x-auto"><table className="min-w-[760px] w-full text-xs"><thead><tr className="border-b text-left text-muted-foreground">{['账号', 'BrowserID', '登录 IP', '调用 IP', '令牌', '邀请人'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead><tbody>{group.members.map(member => <tr key={member.user.id} className="border-b last:border-0"><td className="px-2 py-2"><UserIdentityButton userId={member.user.id} username={member.user.username} displayName={member.user.display_name} group={member.user.group} compact onClick={() => viewUser(member.user.id, member.user.username)} /></td><td className="px-2 py-2"><div className="flex flex-wrap gap-1">{(member.browser_ids ?? []).map(value => <code key={value} className="rounded-full border bg-muted/50 px-2 py-1 font-mono">{value}</code>)}</div></td><td className="px-2 py-2"><div className="flex max-w-52 flex-wrap gap-1">{(member.login_ips ?? []).slice(0, 3).map(value => <code key={value} className="rounded-full border bg-primary/5 px-2 py-1 font-mono text-primary">{value}</code>)}{(member.login_ips?.length ?? 0) > 3 && <span className="rounded-full border bg-muted/50 px-2 py-1">+{member.login_ips!.length - 3}</span>}</div></td><td className="px-2 py-2"><div className="flex max-w-64 flex-wrap gap-1">{(member.call_ips ?? []).slice(0, 3).map(value => <code key={value} className="rounded-full border bg-muted/50 px-2 py-1 font-mono">{value}</code>)}{(member.call_ips?.length ?? 0) > 3 && <span className="rounded-full border bg-primary/10 px-2 py-1 text-primary">+{member.call_ips!.length - 3}</span>}</div></td><td className="px-2 py-2"><div className="flex flex-wrap gap-1">{(member.token_ids ?? []).map(value => <code key={value} className="rounded-full border bg-muted/50 px-2 py-1 font-mono">#{value}</code>)}</div></td><td className="px-2 py-2">{member.inviter_id ? `#${member.inviter_id}` : '—'}</td></tr>)}</tbody></table></div>
-              </article>)}</div></ScrollRegion>
-                : <ReviewEmpty icon={ShieldCheck} title={UI_PREVIEW_ONLY ? '数据获取已暂停' : matrixError ? '账号矩阵暂不可用' : '当前窗口未发现多账号关联'} description="低风险或未覆盖的数据不会被推断为安全；请确认探针和调用导入均已运行。" />}
-          </CardContent>
-        </Card>
-      </TabsContent>
+      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
         <div className="rc-review-metrics" aria-label="AI 审核状态"><ReviewMetric label="服务状态" value={UI_PREVIEW_ONLY || !config ? '未读取' : config.enabled ? '定时运行中' : '定时已关闭'} icon={ShieldCheck} tone="neutral" /><ReviewMetric label="运行模式" value={reviewMode} icon={Activity} tone="green" /><ReviewMetric label="AI 模型" value={UI_PREVIEW_ONLY || !config ? '—' : config.ai.enabled ? config.ai.model || '未填写' : '未启用'} icon={Settings2} tone="blue" /><ReviewMetric label="可疑用户" value={candidateLoading ? '读取中' : candidateError ? '不可用' : count(candidates?.total)} icon={ShieldAlert} tone="red" /></div>
         <form onSubmit={submitConfig}>{renderAIConfigPanel()}</form>
@@ -1540,10 +1484,10 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
 
     {logicOpen && <AdminDialog title="检测思路与执行逻辑" wide onClose={() => setLogicOpen(false)}>
       <div className="space-y-5 text-sm leading-relaxed">
-        <section className="space-y-2"><h3 className="font-semibold">1. 分开采集三类证据</h3><p className="text-muted-foreground">调用日志用于分析请求频率、同令牌出口与调用基线；登录、注册来自独立探针。调用 IP 是应用或代理出口，不当作用户登录位置。代理、VPN、多个 IP 或共享 IP 不单独触发封禁。</p></section>
+        <section className="space-y-2"><h3 className="font-semibold">1. 分开采集调用与登录证据</h3><p className="text-muted-foreground">调用日志用于分析请求频率、同令牌出口与调用基线；登录来自 NewAPI 原生成功审计。调用 IP 是应用或代理出口，不当作用户登录位置。代理、VPN、多个 IP 或共享 IP 不单独触发封禁。</p></section>
         <section className="space-y-3"><h3 className="font-semibold">2. 组合规则筛选可疑账号</h3><dl className="rc-detail-grid rounded-lg border bg-muted/20 p-4"><div><dt>分析窗口</dt><dd>{config ? `${count(config.window_seconds)} 秒` : '未读取'}</dd></div><div><dt>窗口最小调用样本</dt><dd>{count(config?.min_requests)}</dd></div><div><dt>单分钟调用阈值</dt><dd>{count(config?.max_requests_per_minute)} RPM</dd></div><div><dt>同分钟同令牌出口阈值</dt><dd>{count(config?.concurrent_token_ips)}</dd></div><div><dt>相较上一窗口调用增幅</dt><dd>{config ? `${config.min_burst_ratio} 倍` : '未读取'}</dd></div><div><dt>登录失败复核阈值</dt><dd>{count(config?.login_failures_threshold)}</dd></div></dl><p className="text-muted-foreground">高频与同令牌多出口必须在同一分钟同时出现，再结合足够样本及相较上一等长窗口的增幅判断。登录连续失败、新浏览器组合以及未认证用户名尝试用于人工复核；未认证尝试不等于账号本人行为。</p></section>
         <section className="space-y-2"><h3 className="font-semibold">3. AI 审核与规则结果独立保留</h3><p className="text-muted-foreground">模型只接收结构化指标、命中规则和证据说明，并返回风险意见。AI 不直接授权封禁；读取分析不调用模型，发起审核或扫描才按保存配置调用。启用 AI 时，调用失败、响应格式无效或返回未知意见会暂停该次自动处置。</p></section>
-        <section className="space-y-2"><h3 className="font-semibold">关联账号与异常调用的复核链路</h3><p className="text-muted-foreground">仅成功登录或注册后确认账号的 BrowserID，以及调用日志确认的共享令牌进入关联证据；共享 IP、代理和邀请人不独立认定多账号。失败率和模型集中失败比较前一等长窗口，调用及额度样本不足时明确标为基线不足。所有新规则仅进入人工复核，不新增自动封禁资格。复核结论、理由和对应评估写入管理数据库与审计日志；误报只排除已复核的本次评估。</p></section>
+        <section className="space-y-2"><h3 className="font-semibold">关联账号与异常调用的复核链路</h3><p className="text-muted-foreground">已有历史中成功登录确认账号的 BrowserID，以及调用日志确认的共享令牌进入关联证据；原生 User-Agent 不生成设备标识，共享 IP、代理和邀请人不独立认定多账号。失败率和模型集中失败比较前一等长窗口，调用及额度样本不足时明确标为基线不足。所有新规则仅进入人工复核，不新增自动封禁资格。复核结论、理由和对应评估写入管理数据库与审计日志；误报只排除已复核的本次评估。</p></section>
         <section className="space-y-2"><h3 className="font-semibold">4. 正式处置需满足全部保护条件</h3><p className="text-muted-foreground">正式扫描、允许自动处置、完整调用历史、充足历史基线及组合规则同时成立，且账号不在白名单、不是管理员，才允许规则改变账号状态。执行前核对当前策略与证据版本，执行后读取上游状态验证；冲突和不确定结果保留核对记录，不盲目重试。</p></section>
         <section className="space-y-2"><h3 className="font-semibold">5. 各类记录的区别</h3><p className="text-muted-foreground">可疑用户是最新待复核名单；账号评估是一名账号在某个窗口的检测结论；扫描批次是一组账号的后台任务；封禁列表是当前账号状态；处置历史和审计日志用于追溯实际操作。</p></section>
       </div>

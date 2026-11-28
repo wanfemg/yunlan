@@ -18,22 +18,23 @@ import (
 )
 
 type networkSyncJob struct {
-	ID                 string `json:"id"`
-	State              string `json:"state"`
-	Reason             string `json:"reason"`
-	Mode               string `json:"mode"`
-	StartedAt          int64  `json:"started_at"`
-	UpdatedAt          int64  `json:"updated_at"`
-	FinishedAt         int64  `json:"finished_at"`
-	StartCursor        int64  `json:"start_cursor"`
-	Cursor             int64  `json:"cursor"`
-	Watermark          int64  `json:"watermark"`
-	Imported           int64  `json:"imported"`
-	SkippedSettlements int64  `json:"skipped_settlements"`
-	Progress           *int   `json:"progress"`
-	Error              string `json:"error,omitempty"`
-	CheckpointError    string `json:"checkpoint_error,omitempty"`
-	WorkerReady        bool   `json:"worker_ready"`
+	ID                 string                 `json:"id"`
+	State              string                 `json:"state"`
+	Reason             string                 `json:"reason"`
+	Mode               string                 `json:"mode"`
+	StartedAt          int64                  `json:"started_at"`
+	UpdatedAt          int64                  `json:"updated_at"`
+	FinishedAt         int64                  `json:"finished_at"`
+	StartCursor        int64                  `json:"start_cursor"`
+	Cursor             int64                  `json:"cursor"`
+	Watermark          int64                  `json:"watermark"`
+	Imported           int64                  `json:"imported"`
+	SkippedSettlements int64                  `json:"skipped_settlements"`
+	Progress           *int                   `json:"progress"`
+	Error              string                 `json:"error,omitempty"`
+	CheckpointError    string                 `json:"checkpoint_error,omitempty"`
+	WorkerReady        bool                   `json:"worker_ready"`
+	LoginAudit         nativeLoginAuditStatus `json:"login_audit"`
 }
 
 type cachedNetworkAnalysis struct {
@@ -178,8 +179,18 @@ func (n *networkStore) runCallSync(ctx context.Context) {
 			}
 		} else {
 			job.Imported, job.SkippedSettlements = syncProgressInt(result["imported"]), syncProgressInt(result["skipped_settlements"])
+			if status, ok := result["login_audit"].(nativeLoginAuditStatus); ok {
+				job.LoginAudit = status
+				if status.State == "available" && !status.Complete {
+					job.State, job.Error = "interrupted", "原生登录审计仍在分批导入；后台将从已提交游标继续。"
+				}
+			}
 			value := 100
-			job.Progress = &value
+			if job.State == "completed" {
+				job.Progress = &value
+			} else {
+				job.Progress = nil
+			}
 		}
 		n.persistSyncJobLocked()
 	}
@@ -212,7 +223,8 @@ func (s *dashboardService) runNetworkScheduler(ctx context.Context) {
 }
 
 func (n *networkStore) cachedAnalysis(ctx context.Context, source string, start, end, userID, tokenID int64, ip string) (networkAnalysis, error) {
-	key := fmt.Sprintf("%s/%d/%d/%d/%d/%s", source, start, end, userID, tokenID, ip)
+	start, end = n.service.clampLogWindow(start, end)
+	key := fmt.Sprintf("%s/%d/%d/%d/%d/%s/%d", source, start, end, userID, tokenID, ip, n.service.logReadStart())
 	revision := n.revision.Load()
 	n.background.cacheMu.Lock()
 	for _, entry := range n.background.cache {

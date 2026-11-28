@@ -25,13 +25,13 @@ type RetentionPreview = {
   days: number; cutoff: number; events: number; source_counts: Record<string, number>; history_complete_after: false
 }
 
-const defaultSettings: Settings = { auto_update: false, interval_hours: 24, proxy_url: '', retention_days: 0 }
+const defaultSettings: Settings = { auto_update: true, interval_hours: 24, proxy_url: '', retention_days: 0 }
 const stageNames: Record<string, string> = {
   queued: '等待执行', downloading: '下载数据', download: '下载数据', validating: '校验数据',
   validate: '校验数据', installing: '安装数据', install: '安装数据', reloading: '重载数据',
   reload: '重载数据', complete: '更新完成', completed: '更新完成', done: '更新完成', idle: '等待任务',
 }
-const sourceNames: Record<string, string> = { api_call: '调用事件', login: '登录事件', registration: '注册事件' }
+const sourceNames: Record<string, string> = { api_call: '调用事件', login: '登录事件' }
 const counts = new Intl.NumberFormat('zh-CN')
 const stamp = (value?: number) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无记录'
 const isRunning = (state?: string) => state === 'running' || state === 'queued' || state === 'importing'
@@ -214,14 +214,14 @@ export default function IPMaintenancePanel({ onUnauthorized, onChanged }: {
         {running && <div role="status" className="flex items-center gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3"><Loader2 className="h-4 w-4 animate-spin text-primary" /><div className="text-sm"><p>{stageNames[maintenance?.stage ?? ''] ?? maintenance?.stage ?? '执行更新'}</p><p className="mt-1 text-xs text-muted-foreground">开始：{stamp(maintenance?.started_at)} · 任务完成前自动刷新进度</p></div></div>}
         {maintenance?.last_error && <Notice kind="warning">{maintenance.last_error}</Notice>}
         <form onSubmit={event => void saveSettings(event)} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="flex items-center gap-2 text-sm font-semibold"><Settings2 className="h-4 w-4 text-muted-foreground" />更新与保留配置</h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.auto_update} disabled={locked} onChange={event => editSettings(current => ({ ...current, auto_update: event.target.checked }))} className="h-4 w-4 accent-primary" />自动更新情报</label></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="flex items-center gap-2 text-sm font-semibold"><Settings2 className="h-4 w-4 text-muted-foreground" />更新与保留配置</h3><Badge variant="success"><CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />后台自动运行</Badge></div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="grid gap-1.5 text-xs text-muted-foreground"><span>更新间隔（6–720 小时）</span><Input type="number" min={6} max={720} step={1} value={draft.interval_hours} disabled={locked} onChange={event => editSettings(current => ({ ...current, interval_hours: Number(event.target.value) }))} /></label>
             <label className="grid gap-1.5 text-xs text-muted-foreground"><span>事件保留天数（0 永久，至少 30 天）</span><Input type="number" min={0} max={3650} step={1} value={draft.retention_days} disabled={locked} onChange={event => { editSettings(current => ({ ...current, retention_days: Number(event.target.value) })); setPreview(null) }} /></label>
             <label className="grid gap-1.5 text-xs text-muted-foreground sm:col-span-2 lg:col-span-1"><span>更新下载代理（留空直连）</span><Input value={draft.proxy_url} maxLength={2048} disabled={locked} placeholder="http://127.0.0.1:7890" onChange={event => editSettings(current => ({ ...current, proxy_url: event.target.value }))} autoComplete="off" /></label>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">最近更新：{stamp(maintenance?.last_success)}<br className="sm:hidden" /><span className="hidden sm:inline"> · </span>下次更新：{draft.auto_update ? stamp(maintenance?.next_update_at) : '已关闭'}</p>
+            <p className="text-xs text-muted-foreground">最近更新：{stamp(maintenance?.last_success)}<br className="sm:hidden" /><span className="hidden sm:inline"> · </span>下次更新：{stamp(maintenance?.next_update_at)}</p>
             <Button size="sm" variant="outline" type="submit" disabled={locked || !unsaved}>{busy === 'settings' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}保存配置</Button>
           </div>
         </form>

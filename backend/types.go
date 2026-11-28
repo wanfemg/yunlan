@@ -79,7 +79,7 @@ type SystemMeta struct {
 	QuotaPerUnit               float64 `json:"quota_per_unit"`
 	Timezone                   string  `json:"timezone"`
 	FinanceConfigured          bool    `json:"finance_configured"`
-	ProbeConfigured            bool    `json:"probe_configured"`
+	LoginAuditConfigured       bool    `json:"login_audit_configured"`
 	NewAPIManagementConfigured bool    `json:"newapi_management_configured"`
 }
 

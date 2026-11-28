@@ -235,16 +235,6 @@ func (s *dashboardService) seedDemoWorkspace() error {
 			return err
 		}
 	}
-	for index, userID := range []int64{101, 102, 103, 104, 105, 106} {
-		if err := add(networkEvent{
-			ID: fmt.Sprintf("demo:registration:%d", userID), Source: networkSourceRegistration,
-			OccurredAt: byID[userID].CreatedAt, UserID: userID, IP: []string{"1.1.1.1", "1.0.0.1", "9.9.9.9"}[index%3],
-			Result: "success", ClaimedAccount: byID[userID].Username, BrowserID: "demo-browser-" + strconv.FormatInt(userID, 10),
-			Method: demoAutoGroupSource(userID),
-		}); err != nil {
-			return err
-		}
-	}
 	if err := seedExtendedDemoEvents(now, byID, add); err != nil {
 		return err
 	}
@@ -371,17 +361,9 @@ func seedExtendedDemoEvents(now int64, users map[int64]managedUserRecord, add fu
 				return fmt.Errorf("seed extended demo logins: %w", err)
 			}
 		}
-		if err := add(networkEvent{
-			ID: fmt.Sprintf("demo:registration:%d", userID), Source: networkSourceRegistration,
-			OccurredAt: user.CreatedAt, UserID: userID, IP: ips[(int(userID)+7)%len(ips)],
-			Result: "success", ClaimedAccount: user.Username, BrowserID: fmt.Sprintf("demo-browser-%d", userID),
-			Method: demoAutoGroupSource(userID), Metadata: map[string]string{"identity_status": "fixture_account"},
-		}); err != nil {
-			return err
-		}
 	}
 	for day := 0; day < 60; day++ {
-		for _, source := range []string{networkSourceLogin, networkSourceRegistration} {
+		for _, source := range []string{networkSourceLogin} {
 			if err := add(networkEvent{
 				ID: fmt.Sprintf("demo:%s:unassociated:%02d", source, day), Source: source,
 				OccurredAt: now - 1200 - int64(day)*86400, IP: ips[(day+6)%len(ips)], Result: "failure",

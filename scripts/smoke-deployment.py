@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
-def smoke(base_url, probe_url=None):
+def smoke(base_url):
     client = build_opener(HTTPCookieProcessor(CookieJar()))
 
     def request(path, payload=None, csrf=None):
@@ -52,18 +52,14 @@ def smoke(base_url, probe_url=None):
     assert isinstance(dashboard, dict) and "error" not in dashboard, "dashboard failed"
     finance = json.loads(request("/finance/api/status"))
     assert isinstance(finance, dict) and "version" in finance, "finance proxy failed"
-    if probe_url:
-        with client.open(probe_url.rstrip("/") + "/_siteadmin_probe/healthz", timeout=10) as response:
-            assert response.status == 200, "probe health failed"
-    print("HTTP smoke passed: frontend assets, owner login, dashboard, finance proxy and enabled probe.")
+    print("HTTP smoke passed: frontend assets, owner login, dashboard and finance proxy.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:18080")
-    parser.add_argument("--probe-url")
     options = parser.parse_args()
-    smoke(options.base_url, options.probe_url)
+    smoke(options.base_url)
 
 
 if __name__ == "__main__":

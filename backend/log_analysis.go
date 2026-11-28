@@ -146,6 +146,8 @@ func (s *dashboardService) logAnalysisHTTP(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	window = s.clampLogTimeRange(window)
+	points = trendBuckets(window, f.period, s.config.Location)
 	data := logAnalysisData{
 		Mode: s.config.Mode, Period: f.period, Timezone: s.config.Timezone, Range: window,
 		GeneratedAt: window.End, QuotaPerUnit: s.config.QuotaPerUnit,
@@ -314,6 +316,9 @@ func readLogUserRanking(ctx context.Context, tx *sql.Tx, driver, where string, w
 }
 
 func (data *logAnalysisData) readTrend(ctx context.Context, tx *sql.Tx, driver, where string, whereArgs []any) error {
+	if len(data.Trend) == 0 {
+		return nil
+	}
 	var buckets strings.Builder
 	args := []any{logError, logConsume, logConsume, logConsume}
 	if len(data.Trend) == 1 {

@@ -1,0 +1,64 @@
+name: Verify native NewAPI login audit
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-audit-databases:
+    name: Import native audit on PostgreSQL and MySQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: siteadmin
+          POSTGRES_PASSWORD: fixture-password
+          POSTGRES_DB: native_audit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U siteadmin -d native_audit_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: fixture-root-password
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_USER: siteadmin
+          MYSQL_PASSWORD: fixture-password
+          MYSQL_DATABASE: native_audit_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Verify native audit imports and source immutability
+        working-directory: backend
+        env:
+          NATIVE_AUDIT_POSTGRES_DSN: postgres://siteadmin:fixture-password@127.0.0.1:5432/native_audit_test?sslmode=disable
+          NATIVE_AUDIT_MYSQL_DSN: root:fixture-root-password@tcp(127.0.0.1:3306)/native_audit_test?parseTime=true
+        run: |
+          go test -count=1 -run '^Test(NativeLoginAudit|LogReadStart|AccountMatrix)' ./...
+          go vet ./...
+      - name: Verify locked settings through a running backend
+        working-directory: backend
+        env:
+          SITEADMIN_TEST_BINARY: ${{ runner.temp }}/siteadmin-native-audit-test
+        run: |
+          go build -o "$SITEADMIN_TEST_BINARY" .
+          node ../scripts/test-log-read-start-api.mjs

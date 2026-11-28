@@ -62,7 +62,7 @@ export type SystemMeta = {
   quota_per_unit?: number
   timezone?: string
   finance_configured?: boolean
-  probe_configured?: boolean
+  login_audit_configured?: boolean
   newapi_management_configured?: boolean
 }
 

@@ -54,7 +54,6 @@ printf 'python3 %s\\n' "$*" >> "$FAKE_CALLS"
 case "$1" in
   */configure-install.py)
     case " $* " in
-      *" --read LOGIN_PROBE_ENABLED "*) printf '%s\\n' "${FAKE_PROBE_ENABLED:-false}" ;;
       *" --read APP_MODE "*) printf 'demo\\n' ;;
     esac ;;
   */verify-deployment.py) exit "${FAKE_VERIFY_FAIL:-0}" ;;
@@ -135,7 +134,7 @@ esac
             '{"services":{"site-admin":{"networks":["default","newapi"]}},'
             '"networks":{"newapi":{"external":true}}}', encoding="utf-8",
         )
-        result, calls = self.deploy(FAKE_PROBE_ENABLED="true")
+        result, calls = self.deploy()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("/prepare-compose.py", calls)
         self.assertIn("/migrate-compose.py", calls)
@@ -155,6 +154,10 @@ esac
             self.assertNotIn(",", compose_file)
         self.assertLess(calls.index("/migrate-compose.py"), calls.index(" up -d"))
         self.assertLess(calls.index(" run --rm --no-deps initialize-data"), calls.index(" up -d"))
+        self.assertIn(" up -d --no-build --remove-orphans", calls)
+        self.assertNotIn("--profile", calls)
+        self.assertNotIn("--probe", calls)
+        self.assertNotIn("18081", calls)
 
     def test_failed_manifest_preparation_never_creates_containers(self):
         result, calls = self.deploy(FAKE_PREPARE_FAIL="20")

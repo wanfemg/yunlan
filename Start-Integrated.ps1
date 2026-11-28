@@ -3,7 +3,6 @@ param(
     [ValidateSet('live', 'demo')][string]$Mode = 'live',
     [switch]$SkipBuild,
     [switch]$WithoutFrontend,
-    [switch]$EnableProbe,
     [switch]$SkipDependencies,
     [string]$EnvFile = (Join-Path $PSScriptRoot '.env')
 )
@@ -19,9 +18,7 @@ $runtimeDir = Join-Path $projectDir 'output\integrated-runtime'
 $backendDir = Join-Path $projectDir 'backend'
 $frontendDir = Join-Path $projectDir 'frontend'
 $financeDir = Join-Path $projectDir 'finance'
-$probeDir = Join-Path $projectDir 'login-probe'
 $backendExe = Join-Path $runtimeDir 'siteadmin-integrated.exe'
-$probeExe = Join-Path $runtimeDir 'login-probe.exe'
 $financeEntry = Join-Path $financeDir 'run.py'
 $viteEntry = Join-Path $frontendDir 'node_modules\vite\bin\vite.js'
 $bundledDir = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies'
@@ -87,7 +84,7 @@ function Start-IntegratedChild([string]$name, [string]$executable, [string[]]$ar
 $allowedKeys = @(
     'APP_MODE', 'ADMIN_TOKEN', 'MAIN_DB_DRIVER', 'MAIN_DB_DSN', 'LOG_DB_DRIVER', 'LOG_DB_DSN',
     'MANAGEMENT_DB_DRIVER', 'MANAGEMENT_DB_DSN', 'NEWAPI_UPSTREAM', 'NEWAPI_ADMIN_TOKEN',
-    'NEWAPI_ADMIN_USER_ID', 'PROBE_SHARED_SECRET', 'PROBE_TRUSTED_PROXIES', 'LOGIN_PROBE_ENABLED',
+    'NEWAPI_ADMIN_USER_ID',
     'FINANCE_PROXY_SECRET', 'GEOIP_CITY_PATH', 'GEOIP_ASN_PATH', 'GEOIP_ISP_PATH',
     'GEOIP_ANONYMOUS_PATH', 'IP_INTELLIGENCE_DIR', 'NETWORK_HISTORY_COMPLETE', 'DATA_DIR',
     'TIMEZONE', 'QUOTA_PER_UNIT', 'SITEADMIN_CONFIG_FILE', 'SITEADMIN_COOKIE_SECURE'
@@ -134,7 +131,8 @@ if (Test-Path -LiteralPath $secretPath) {
     $document = Get-Content -LiteralPath $secretPath -Raw | ConvertFrom-Json
     foreach ($property in $document.PSObject.Properties) { $storedSecrets[$property.Name] = [string]$property.Value }
 }
-foreach ($key in @('ADMIN_TOKEN', 'FINANCE_PROXY_SECRET', 'PROBE_SHARED_SECRET')) {
+$storedSecrets.Remove('PROBE_SHARED_SECRET')
+foreach ($key in @('ADMIN_TOKEN', 'FINANCE_PROXY_SECRET')) {
     if ([string]::IsNullOrWhiteSpace($effective[$key])) {
         if (-not $storedSecrets[$key]) {
             $bytes = New-Object byte[] 32
@@ -147,10 +145,6 @@ foreach ($key in @('ADMIN_TOKEN', 'FINANCE_PROXY_SECRET', 'PROBE_SHARED_SECRET')
 }
 Write-IntegratedPrivateJSON $secretPath $storedSecrets
 
-$probeEnabled = $EnableProbe -or $effective.LOGIN_PROBE_ENABLED -in @('1', 'true', 'yes', 'on')
-if ($probeEnabled -and -not (Get-IntegratedSetting 'NEWAPI_UPSTREAM')) {
-    throw 'Login probe requires NEWAPI_UPSTREAM. No service was started.'
-}
 $nodeExe = Find-IntegratedRuntime 'node.exe' @((Join-Path $bundledDir 'node\bin\node.exe'))
 $pythonExe = Find-IntegratedRuntime 'python.exe' @((Join-Path $bundledDir 'python\python.exe'))
 $goExe = Find-IntegratedRuntime 'go.exe' @((Join-Path $env:LOCALAPPDATA 'Temp\siteadmin-go-1.25.14\go\bin\go.exe'))
@@ -171,7 +165,6 @@ if ($WithoutFrontend -and -not (Test-Path -LiteralPath (Join-Path $frontendDir '
 Assert-IntegratedFreePort 18080
 Assert-IntegratedFreePort 8765
 if (-not $WithoutFrontend) { Assert-IntegratedFreePort 5173 }
-if ($probeEnabled) { Assert-IntegratedFreePort 18081 }
 if (-not $SkipDependencies) {
     & $pythonExe -m pip install --disable-pip-version-check -r (Join-Path $financeDir 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Finance dependency installation failed.' }
@@ -183,13 +176,6 @@ if (-not $SkipBuild -or -not (Test-Path -LiteralPath $backendExe)) {
         if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
     } finally { Pop-Location }
 }
-if ($probeEnabled -and (-not $SkipBuild -or -not (Test-Path -LiteralPath $probeExe))) {
-    Push-Location $probeDir
-    try {
-        & $goExe build -o $probeExe .
-        if ($LASTEXITCODE -ne 0) { throw 'Login probe build failed.' }
-    } finally { Pop-Location }
-}
 
 $effective.LISTEN_HOST = '127.0.0.1'
 $effective.PORT = '18080'
@@ -197,9 +183,6 @@ $effective.STATIC_DIR = Join-Path $frontendDir 'dist'
 $effective.FINANCE_UPSTREAM = 'http://127.0.0.1:8765'
 $effective.SITEADMIN_INTERNAL_URL = 'http://127.0.0.1:18080'
 $effective.SITEADMIN_CONFIG_FILE = $connectionsPath
-$effective.SITEADMIN_ORIGIN = 'http://127.0.0.1:18080'
-$effective.PROBE_LISTEN = '127.0.0.1:18081'
-$effective.PROBE_DATA_DIR = Join-Path $effective.DATA_DIR 'login-probe'
 $effective.UI_BIND = '127.0.0.1'
 $effective.UI_PORT = '8765'
 $effective.UI_BASE_PATH = '/finance'
@@ -225,11 +208,6 @@ try {
     $started += $finance
     [Environment]::SetEnvironmentVariable('DATA_DIR', $effective.DATA_DIR, 'Process')
     Wait-IntegratedHTTP 'http://127.0.0.1:8765/finance/healthz' $finance.process
-    if ($probeEnabled) {
-        $probe = Start-IntegratedChild 'probe' $probeExe @() $probeDir $probeExe
-        $started += $probe
-        Wait-IntegratedHTTP 'http://127.0.0.1:18081/_siteadmin_probe/healthz' $probe.process
-    }
     if (-not $WithoutFrontend) {
         $frontend = Start-IntegratedChild 'frontend' $nodeExe @('"' + $viteEntry + '"', '--host',
             '127.0.0.1', '--port', '5173', '--strictPort') $frontendDir $viteEntry
@@ -238,7 +216,7 @@ try {
     }
     $url = if ($WithoutFrontend) { 'http://127.0.0.1:18080/' } else { 'http://127.0.0.1:5173/' }
     $session = @{
-        mode = 'live'; url = $url; probe_started = [bool]$probeEnabled
+        mode = 'live'; url = $url
         started_at = (Get-Date).ToUniversalTime().ToString('o')
         processes = @($started | ForEach-Object {
             @{ id = $_.process.Id; name = $_.name; executable = $_.executable; entry = $_.entry;
@@ -249,7 +227,7 @@ try {
     Write-Host "Integrated services ready: $url"
     Write-Host 'Finance shares the main source and site-admin authentication.'
     Write-Host "Generated machine credentials: $secretPath (not printed)."
-    if (-not $probeEnabled) { Write-Host 'Login probe is not started; configure NEWAPI_UPSTREAM and use -EnableProbe.' }
+    Write-Host 'Login IP and client information sync from native NewAPI audit logs; no gateway injection is used.'
     Write-Host 'Source readiness and external notification delivery must be checked separately in /system and finance settings.'
 } catch {
     foreach ($item in $started) {

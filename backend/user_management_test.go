@@ -57,7 +57,6 @@ func TestUserCallActivitySeparatesAuthenticationAndCountsFailedAttempts(t *testi
 	users := []managedUserRecord{{ID: 1}, {ID: 2}, {ID: 3}}
 	events := []networkEvent{
 		{ID: "login", UserID: 1, Source: "login", Result: "success", OccurredAt: now - 1},
-		{ID: "registration", UserID: 1, Source: "registration", Result: "success", OccurredAt: now - 2},
 		{ID: "failed", UserID: 2, Source: "api_call", Result: "failure", OccurredAt: now - 3},
 		{ID: "failed", UserID: 2, Source: "api_call", Result: "failure", OccurredAt: now - 3},
 		{ID: "old", UserID: 3, Source: "api_call", Result: "success", OccurredAt: now - 150*86400},
@@ -262,51 +261,6 @@ func TestUnverifiedFailedLoginAttemptsStaySeparateForEachAccount(t *testing.T) {
 	}
 	if events[0].UserID != 0 || managedUserStatistics(items)["attempted_account_failures"] != int64(3) {
 		t.Fatal("event identity was rewritten or statistics lost attempted failures")
-	}
-}
-
-func TestProbeRegistrationCorrelationRequiresFreshServerCreationEvidence(t *testing.T) {
-	now := int64(1800000000)
-	tests := []struct {
-		name, username string
-		eventAt        int64
-		user           managedUserRecord
-		wantID         int64
-	}{
-		{"fresh", "alice", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 1, CreatedAtKnown: true}, 7},
-		{"unknownCreationColumn", "alice", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 1}, 0},
-		{"existingAccount", "alice", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 10000, CreatedAtKnown: true}, 0},
-		{"reusedName", "alice", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now + 3600, CreatedAtKnown: true}, 0},
-		{"delayedEvenMatchingOldCreation", "alice", now - 3600, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 3601, CreatedAtKnown: true}, 0},
-		{"missingAccount", "nobody", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 1, CreatedAtKnown: true}, 0},
-		{"caseIsNotAssumedEquivalent", "ALICE", now, managedUserRecord{ID: 7, Username: "alice", CreatedAt: now - 1, CreatedAtKnown: true}, 0},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			s := userManagementTestService(t)
-			s.userManagement.demo[test.user.ID] = test.user
-			original := networkEvent{
-				ID: "registration", Source: "registration", Result: "success", ClaimedAccount: test.username,
-				OccurredAt: test.eventAt, Metadata: map[string]string{"probe_version": "1"},
-			}
-			event, err := s.correlateProbeRegistration(context.Background(), original)
-			if err != nil || event.UserID != test.wantID {
-				t.Fatalf("registration correlation = %+v, %v", event, err)
-			}
-			wantStatus := "uncorrelated"
-			if test.wantID > 0 {
-				wantStatus = "database_time_correlated"
-				if event.Metadata["identity_basis"] != "username+created_at" {
-					t.Fatalf("correlation basis is missing: %+v", event)
-				}
-			}
-			if event.Metadata["identity_status"] != wantStatus {
-				t.Fatalf("unexpected identity strength: %+v", event)
-			}
-			if original.UserID != 0 || len(original.Metadata) != 1 {
-				t.Fatalf("original probe payload was mutated: %+v", original)
-			}
-		})
 	}
 }
 

@@ -32,30 +32,27 @@ type userObservation struct {
 }
 
 type userObservationDevice struct {
-	BrowserID         string            `json:"browser_id"`
-	FirstSeenAt       int64             `json:"first_seen_at"`
-	LastSeenAt        int64             `json:"last_seen_at"`
-	LoginCount        int64             `json:"login_count"`
-	RegistrationCount int64             `json:"registration_count"`
-	Successes         int64             `json:"successes"`
-	Failures          int64             `json:"failures"`
-	IPs               []string          `json:"ips"`
-	Device            map[string]string `json:"device"`
-	UserAgent         string            `json:"user_agent,omitempty"`
+	BrowserID   string            `json:"browser_id"`
+	FirstSeenAt int64             `json:"first_seen_at"`
+	LastSeenAt  int64             `json:"last_seen_at"`
+	LoginCount  int64             `json:"login_count"`
+	Successes   int64             `json:"successes"`
+	Failures    int64             `json:"failures"`
+	IPs         []string          `json:"ips"`
+	Device      map[string]string `json:"device"`
+	UserAgent   string            `json:"user_agent,omitempty"`
 }
 
 type userObservationTotals struct {
 	Login              int64 `json:"login"`
 	Call               int64 `json:"call"`
-	Registration       int64 `json:"registration"`
 	UnverifiedAttempts int64 `json:"unverified_attempts"`
 	Devices            int64 `json:"devices"`
 }
 
 type userObservationCoverage struct {
-	APICall      bool `json:"api_call"`
-	Login        bool `json:"login"`
-	Registration bool `json:"registration"`
+	APICall bool `json:"api_call"`
+	Login   bool `json:"login"`
 }
 
 type userObservationsData struct {
@@ -68,10 +65,8 @@ type userObservationsData struct {
 	Coverage           userObservationCoverage `json:"coverage"`
 	LatestLogin        *userObservation        `json:"latest_login"`
 	LatestCall         *userObservation        `json:"latest_call"`
-	LatestRegistration *userObservation        `json:"latest_registration"`
 	Logins             []userObservation       `json:"logins"`
 	Calls              []userObservation       `json:"calls"`
-	Registrations      []userObservation       `json:"registrations"`
 	UnverifiedAttempts []userObservation       `json:"unverified_attempts"`
 	Devices            []userObservationDevice `json:"devices"`
 	Totals             userObservationTotals   `json:"totals"`
@@ -85,8 +80,8 @@ type userObservationDeviceState struct {
 	userAgentAt int64
 }
 
-// These are the exact fields accepted by login-probe/main.go and produced by
-// login-probe/probe.js. Browser IDs identify observed browsers, not people.
+// Historical browser attributes remain readable. Native User-Agent is displayed
+// independently and never becomes a stable browser identity.
 func userObservationDeviceFields(values map[string]string) map[string]string {
 	result := make(map[string]string)
 	for _, key := range []string{"browser", "platform", "language", "timezone", "screen", "color_depth", "touch"} {
@@ -166,8 +161,6 @@ func collectUserObservationDevice(devices map[string]*userObservationDeviceState
 	}
 	if item.Source == networkSourceLogin {
 		state.value.LoginCount++
-	} else if item.Source == networkSourceRegistration {
-		state.value.RegistrationCount++
 	}
 	switch item.Result {
 	case "success":
@@ -191,6 +184,10 @@ func collectUserObservationDevice(devices map[string]*userObservationDeviceState
 // Read only retained events for this account and unassociated authentication
 // failures. No SyncCalls or schema initializer runs from this detail endpoint.
 func (n *networkStore) readUserObservations(ctx context.Context, userID, start, end int64, visit func(networkEvent)) error {
+	start, end = n.service.clampLogWindow(start, end)
+	if start >= end {
+		return nil
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -201,9 +198,9 @@ func (n *networkStore) readUserObservations(ctx context.Context, userID, start, 
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if event.OccurredAt >= start && event.OccurredAt < end &&
+			if validNetworkSource(event.Source) && event.OccurredAt >= start && event.OccurredAt < end &&
 				(event.UserID == userID || event.UserID == 0 &&
-					(event.Source == networkSourceLogin || event.Source == networkSourceRegistration) &&
+					event.Source == networkSourceLogin &&
 					event.Result == "failure") {
 				visit(event)
 			}
@@ -215,8 +212,8 @@ func (n *networkStore) readUserObservations(ctx context.Context, userID, start, 
 	}
 	rows, err := n.service.management.query(ctx,
 		`SELECT payload FROM siteadmin_network_events
-		 WHERE occurred_at>=? AND occurred_at<? AND
-		 (user_id=? OR (user_id=0 AND source IN ('login','registration') AND result='failure'))`,
+		 WHERE occurred_at>=? AND occurred_at<? AND source IN ('api_call','login') AND
+		 (user_id=? OR (user_id=0 AND source='login' AND result='failure'))`,
 		start, end, userID)
 	if err != nil {
 		return err
@@ -231,7 +228,9 @@ func (n *networkStore) readUserObservations(ctx context.Context, userID, start, 
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
 			return err
 		}
-		visit(event)
+		if validNetworkSource(event.Source) {
+			visit(event)
+		}
 	}
 	return rows.Err()
 }
@@ -254,26 +253,38 @@ func (s *dashboardService) userObservationsHTTP(c *gin.Context) {
 		return
 	}
 	asOf := userClock(s).Unix()
+	windowStart, windowEnd := asOf-30*86400, asOf+1
+	if c.Query("start") != "" || c.Query("end") != "" {
+		var parseErr error
+		windowStart, parseErr = strconv.ParseInt(c.Query("start"), 10, 64)
+		windowEnd, err = strconv.ParseInt(c.Query("end"), 10, 64)
+		if parseErr != nil || err != nil || windowStart < 0 || windowEnd <= windowStart || windowEnd > asOf+1 ||
+			windowEnd-windowStart > 90*86400 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "登录观测时间范围须为有效半开区间，且不超过 90 天。"})
+			return
+		}
+	}
 	data := userObservationsData{
-		UserID: id, AsOf: asOf, WindowStart: asOf - 30*86400, WindowEnd: asOf + 1,
+		UserID: id, AsOf: asOf, WindowStart: windowStart, WindowEnd: windowEnd,
 		Timezone: userActivityTimezone(s.config.Location), Limit: userObservationLimit,
 		// Keep the existing completeness definition scoped to API calls and
-		// report the two probe sources separately.
-		HistoryComplete: s.config.NetworkHistoryComplete,
-		Coverage:        userObservationCoverage{APICall: s.config.NetworkHistoryComplete},
-		Logins:          []userObservation{}, Calls: []userObservation{}, Registrations: []userObservation{},
+		// report native login coverage separately.
+		HistoryComplete: s.config.NetworkHistoryComplete && s.logReadStart() == 0,
+		Coverage:        userObservationCoverage{APICall: s.config.NetworkHistoryComplete && s.logReadStart() == 0},
+		Logins:          []userObservation{}, Calls: []userObservation{},
 		UnverifiedAttempts: []userObservation{}, Devices: []userObservationDevice{},
 	}
 	if data.WindowStart < 0 {
 		data.WindowStart = 0
 	}
+	data.WindowStart, data.WindowEnd = s.clampLogWindow(data.WindowStart, data.WindowEnd)
 	devices := make(map[string]*userObservationDeviceState)
 	err = s.network.readUserObservations(ctx, id, data.WindowStart, data.WindowEnd, func(event networkEvent) {
 		if event.OccurredAt < data.WindowStart || event.OccurredAt >= data.WindowEnd {
 			return
 		}
 		if user.Username != "" && event.UserID == 0 && event.Result == "failure" && event.ClaimedAccount == user.Username &&
-			(event.Source == networkSourceLogin || event.Source == networkSourceRegistration) {
+			event.Source == networkSourceLogin {
 			data.Totals.UnverifiedAttempts++
 			data.UnverifiedAttempts = retainRecentUserObservation(data.UnverifiedAttempts,
 				projectUserObservation(event, "unverified_account_attempt"))
@@ -289,12 +300,6 @@ func (s *dashboardService) userObservationsHTTP(c *gin.Context) {
 			data.Logins = retainRecentUserObservation(data.Logins, item)
 			if item.Result == "success" {
 				retainLatestUserObservation(&data.LatestLogin, item)
-			}
-		case networkSourceRegistration:
-			data.Totals.Registration++
-			data.Registrations = retainRecentUserObservation(data.Registrations, item)
-			if item.Result == "success" {
-				retainLatestUserObservation(&data.LatestRegistration, item)
 			}
 		case networkSourceCall:
 			data.Totals.Call++
@@ -353,13 +358,12 @@ func (s *dashboardService) userObservationsHTTP(c *gin.Context) {
 			ipCache[item.IP], item.IPInfo = &info, &info
 		}
 	}
-	for _, items := range [][]userObservation{data.Logins, data.Calls, data.Registrations, data.UnverifiedAttempts} {
+	for _, items := range [][]userObservation{data.Logins, data.Calls, data.UnverifiedAttempts} {
 		for index := range items {
 			enrich(&items[index])
 		}
 	}
 	enrich(data.LatestLogin)
 	enrich(data.LatestCall)
-	enrich(data.LatestRegistration)
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 }

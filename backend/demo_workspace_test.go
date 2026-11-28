@@ -55,7 +55,7 @@ func TestDemoWorkspaceUsesRealStatisticsPathsWithLocalActionExamples(t *testing.
 	}
 	now := service.now().Unix()
 	expectedCalls, expectedLogins := int64(0), int64(0)
-	callUsers, registeredUsers := map[int64]bool{}, map[int64]bool{}
+	callUsers := map[int64]bool{}
 	for _, event := range events {
 		sources[event.Source]++
 		if !strings.HasPrefix(event.ID, "demo:") || event.Metadata["dataset"] != "demo-fixture" {
@@ -63,12 +63,6 @@ func TestDemoWorkspaceUsesRealStatisticsPathsWithLocalActionExamples(t *testing.
 		}
 		if event.UserID > 0 && event.OccurredAt < createdAt[event.UserID] {
 			t.Fatalf("demo observation predates account creation: %+v", event)
-		}
-		if event.Source == networkSourceRegistration && event.Result == "success" && event.UserID > 0 {
-			registeredUsers[event.UserID] = true
-			if event.Method != demoAutoGroupSource(event.UserID) {
-				t.Fatalf("registration source differs from auto-group source: %+v", event)
-			}
 		}
 		if event.OccurredAt >= now-7*86400 && event.OccurredAt < now {
 			switch event.Source {
@@ -82,8 +76,7 @@ func TestDemoWorkspaceUsesRealStatisticsPathsWithLocalActionExamples(t *testing.
 			}
 		}
 	}
-	if sources[networkSourceCall] <= 843 || sources[networkSourceLogin] <= 27 ||
-		sources[networkSourceRegistration] <= 3 || len(registeredUsers) != regularUsers {
+	if sources[networkSourceCall] <= 843 || sources[networkSourceLogin] <= 27 {
 		t.Fatalf("source separation: %+v", sources)
 	}
 	info, err := service.network.Lookup(ctx, "1.1.1.1")
@@ -146,7 +139,6 @@ func TestDemoWorkspaceSeedingIsIdempotentAndLiveDoesNothing(t *testing.T) {
 func TestPublicWorkspaceMetaExposesOnlyDisplaySettingsAndConfigurationFlags(t *testing.T) {
 	service := newWorkspaceDemoTestService(t)
 	service.config.AdminToken = "private-site-admin"
-	service.config.ProbeSharedSecret = "private-probe-secret"
 	service.config.NewAPIAdminToken = "private-newapi-secret"
 	service.config.NewAPIAdminUserID = 1
 	service.config.NewAPIUpstream, _ = url.Parse("http://127.0.0.1:3000")
@@ -158,7 +150,7 @@ func TestPublicWorkspaceMetaExposesOnlyDisplaySettingsAndConfigurationFlags(t *t
 		t.Fatalf("metadata response %d %s", response.Code, response.Body.String())
 	}
 	if metadata.QuotaPerUnit != service.config.QuotaPerUnit || metadata.Timezone != service.config.Timezone ||
-		!metadata.FinanceConfigured || !metadata.ProbeConfigured || !metadata.NewAPIManagementConfigured || !metadata.AuthRequired {
+		!metadata.FinanceConfigured || !metadata.LoginAuditConfigured || !metadata.NewAPIManagementConfigured || !metadata.AuthRequired {
 		t.Fatalf("display metadata incomplete: %+v", metadata)
 	}
 	if strings.Contains(response.Body.String(), "private-") || strings.Contains(response.Body.String(), "127.0.0.1") {

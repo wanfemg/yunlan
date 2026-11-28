@@ -862,10 +862,8 @@ type riskFeatures struct {
 	AttemptedAccountFailures  int                `json:"attempted_account_failures"`
 	PendingLogins             int                `json:"pending_logins"`
 	NewBrowserLogins          int                `json:"new_browser_logins"`
-	RegistrationSuccess       int                `json:"registration_successes"`
 	CallIPs                   []string           `json:"call_ips"`
 	LoginIPs                  []string           `json:"login_ips"`
-	RegistrationIPs           []string           `json:"registration_ips"`
 	KnownCallOutcomes         int                `json:"known_call_outcomes"`
 	PreviousKnownCallOutcomes int                `json:"previous_known_call_outcomes"`
 	PreviousFailedCalls       int                `json:"previous_failed_calls"`
@@ -956,10 +954,10 @@ func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, event
 		DataNotes: []string{
 			"Findings describe observed events, not proof that the account is safe.",
 			"Login-failure counts include verified account associations only; attempts naming an account are excluded.",
-			"New browser means unseen in available prior events; missing probe history is not proof of a first-ever device.",
+			"Native User-Agent is not a stable browser identity; missing prior browser history is not proof of a first-ever device.",
 		},
 	}
-	callIPs, loginIPs, registrationIPs := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+	callIPs, loginIPs := map[string]struct{}{}, map[string]struct{}{}
 	perMinute := map[int64]int{}
 	type tokenMinute struct{ token, minute int64 }
 	tokenMinuteIPs := map[tokenMinute]map[string]struct{}{}
@@ -1027,16 +1025,10 @@ func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, event
 			case "pending":
 				result.Features.PendingLogins++
 			}
-		case "registration":
-			registrationIPs[event.IP] = struct{}{}
-			if event.Result == "success" {
-				result.Features.RegistrationSuccess++
-			}
 		}
 	}
 	result.Features.CallIPs = riskSetValues(callIPs)
 	result.Features.LoginIPs = riskSetValues(loginIPs)
-	result.Features.RegistrationIPs = riskSetValues(registrationIPs)
 	for key, ips := range tokenMinuteIPs {
 		result.Features.MaxTokenMinuteIPs = max(result.Features.MaxTokenMinuteIPs, len(ips))
 		if perMinute[key.minute] >= config.MaxRequestsPerMinute {
@@ -1112,7 +1104,7 @@ func requestRiskAI(ctx context.Context, config riskAIConfig, assessment riskAsse
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	features := assessment.Features
-	features.CallIPs, features.LoginIPs, features.RegistrationIPs = nil, nil, nil
+	features.CallIPs, features.LoginIPs = nil, nil
 	evidence, _ := json.Marshal(map[string]any{
 		"features": features, "findings": assessment.Findings, "data_notes": assessment.DataNotes,
 		"related_evidence":           assessment.RelatedEvidence,
@@ -1121,7 +1113,6 @@ func requestRiskAI(ctx context.Context, config riskAIConfig, assessment riskAsse
 		"history_complete":           assessment.HistoryComplete,
 		"history_coverage_start":     assessment.HistoryCoverageStart,
 		"call_exit_count":            len(assessment.Features.CallIPs), "login_exit_count": len(assessment.Features.LoginIPs),
-		"registration_exit_count": len(assessment.Features.RegistrationIPs),
 	})
 	payload, _ := json.Marshal(map[string]any{
 		"model": config.Model, "temperature": 0, "max_tokens": 800,
@@ -1194,7 +1185,7 @@ func (s *dashboardService) riskEvents(ctx context.Context, start, end int64) ([]
 		return nil, riskFailure(http.StatusServiceUnavailable, "network event collection is not initialized")
 	}
 	events := make([]networkEvent, 0)
-	for _, source := range []string{"api_call", "login", "registration"} {
+	for _, source := range []string{"api_call", "login"} {
 		items, err := s.network.Events(ctx, source, start, end)
 		if err != nil {
 			return nil, err
@@ -1212,7 +1203,7 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	var existing riskAssessment
 	if found, err := store.get(ctx, "assessment:"+id, &existing); err != nil {
 		return riskAssessment{}, err
-	} else if found {
+	} else if found && existing.WindowStart >= s.logReadStart() {
 		return existing, nil
 	}
 	if userID < 1 {
@@ -1235,8 +1226,9 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 		snapshot = newRiskEventSnapshot(events, metadata)
 	}
 	events := associateRiskAttempts(snapshot.userEvents(user), user)
-	assessment := evaluateRiskEvents(userID, end-config.WindowSeconds, end, config, events)
-	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(end-config.WindowSeconds, end))
+	start, end := s.clampLogWindow(end-config.WindowSeconds, end)
+	assessment := evaluateRiskEvents(userID, start, end, config, events)
+	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(start, end))
 	assessment.ID = id
 	historyComplete, err := snapshot.historyCompleteFor(ctx, s.network, assessment.HistoryCoverageStart)
 	if err != nil {
@@ -1618,6 +1610,14 @@ func (s *dashboardService) riskHistoryHTTP(prefix string) gin.HandlerFunc {
 		}
 		items := make([]any, 0, len(records))
 		for _, payload := range records {
+			if prefix == "assessment:" {
+				var assessment struct {
+					WindowStart int64 `json:"window_start"`
+				}
+				if json.Unmarshal(payload, &assessment) != nil || assessment.WindowStart < s.logReadStart() {
+					continue
+				}
+			}
 			if prefix == "job:" {
 				var job riskScanJob
 				if err := json.Unmarshal(payload, &job); err != nil {
@@ -1626,7 +1626,7 @@ func (s *dashboardService) riskHistoryHTTP(prefix string) gin.HandlerFunc {
 				}
 				items = append(items, publicRiskJob(job))
 			} else {
-				items = append(items, payload)
+				items = append(items, projectRetainedRiskPayload(payload))
 			}
 		}
 		hasMore := int64(offset+len(items)) < total
@@ -1638,6 +1638,32 @@ func (s *dashboardService) riskHistoryHTTP(prefix string) gin.HandlerFunc {
 			"items": items, "limit": limit, "offset": offset, "total": total, "has_more": hasMore, "next_offset": nextOffset,
 		}})
 	}
+}
+
+func projectRetainedRiskPayload(payload json.RawMessage) json.RawMessage {
+	var values map[string]json.RawMessage
+	if json.Unmarshal(payload, &values) != nil {
+		return payload
+	}
+	if raw, found := values["features"]; found {
+		var features map[string]json.RawMessage
+		if json.Unmarshal(raw, &features) == nil {
+			delete(features, "registration_ips")
+			delete(features, "registration_successes")
+			values["features"], _ = json.Marshal(features)
+		}
+	}
+	// Retained assessments may be nested in action/audit envelopes.
+	for _, key := range []string{"assessment", "evidence", "risk_assessment"} {
+		if raw, found := values[key]; found {
+			values[key] = projectRetainedRiskPayload(raw)
+		}
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return payload
+	}
+	return encoded
 }
 
 func riskUserID(raw string) (int64, error) {
@@ -1693,8 +1719,9 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 		return
 	}
 	snapshot := newRiskEventSnapshot(events, metadata)
-	assessment := evaluateRiskEvents(id, end-config.WindowSeconds, end, config, associateRiskAttempts(snapshot.userEvents(user), user))
-	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(end-config.WindowSeconds, end))
+	start, end := s.clampLogWindow(end-config.WindowSeconds, end)
+	assessment := evaluateRiskEvents(id, start, end, config, associateRiskAttempts(snapshot.userEvents(user), user))
+	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(start, end))
 	assessment.AI.Status = "not_requested"
 	assessment.SyncState = syncState
 	assessment.AutoEligible = false
@@ -1960,7 +1987,7 @@ func (s *dashboardService) riskAITestHTTP(c *gin.Context) {
 		riskHTTPError(c, err)
 		return
 	}
-	test := riskAssessment{Features: riskFeatures{CallIPs: []string{}, LoginIPs: []string{}, RegistrationIPs: []string{}}, Findings: []riskFinding{}}
+	test := riskAssessment{Features: riskFeatures{CallIPs: []string{}, LoginIPs: []string{}}, Findings: []riskFinding{}}
 	result, err := requestRiskAI(c.Request.Context(), config, test)
 	if err != nil {
 		riskHTTPError(c, riskFailure(http.StatusBadGateway, "AI 连接或结构化审核响应验证失败，请检查地址、密钥、模型及超时设置。"))

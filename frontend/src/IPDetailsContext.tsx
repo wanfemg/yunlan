@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import './ip-details.css'
 
-export type IPEventSource = 'api_call' | 'login' | 'registration'
+export type IPEventSource = 'api_call' | 'login'
 export type UserDetailTab = 'overview' | 'usage' | 'login' | 'risk' | 'checkins'
 export type IPDetailsTarget = {
   ip: string
@@ -16,7 +16,7 @@ export type IPDetailsTarget = {
 }
 export type IPDetailsActions = {
   openIP: (target: IPDetailsTarget) => void
-  openUser: (id: number, username?: string, tab?: UserDetailTab) => void
+  openUser: (id: number, username?: string, tab?: UserDetailTab, range?: { start: number; end: number }) => void
   openToken: (id: number, name?: string, period?: string, range?: { start: number; end: number }) => void
 }
 

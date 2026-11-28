@@ -108,13 +108,15 @@ def migrate(root, project_name="yunlan", *, report=print):
     root = installation_root(root)
     containers = existing_containers(project_name)
     current = [belongs_to_installation(item, root, project_name) for item in containers]
-    if not containers or all(current):
+    legacy_probe = any(item["Labels"].get("com.docker.compose.service") == "login-probe"
+                       for item in containers)
+    if not containers or all(current) and not legacy_probe:
         return False
-    report("[编排迁移] 检测到旧编排标签，正在执行一次项目重启准备；已有数据卷保留。")
+    report("[编排迁移] 检测到旧编排标签或已移除服务，正在执行一次项目重启准备；已有数据卷保留。")
     run_docker([
         "compose", "--project-name", project_name, "--project-directory", str(root),
         "--env-file", str(root / ".env"), "-f", str(root / ".yunlan.runtime.yaml"),
-        "--profile", "probe", "down", "--remove-orphans",
+        "down", "--remove-orphans",
     ], "迁移当前项目的旧编排容器", timeout=180)
     report("[编排迁移] 旧项目容器已移除，数据卷保留；即将按单一运行文件重建。")
     return True

@@ -11,7 +11,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 ```
 
 安装入口下载源码并执行仓库中的 `deploy.sh`，不是只启动一个主后台二进制。
-后台／前端、圈钱中心和可选登录注册探针均有对应容器构建。
+后台／前端和圈钱中心分别构建容器。登录信息只读同步 NewAPI 原生审计，无需探针。
 默认拉取 GHCR 已发布的 `linux/amd64`／`linux/arm64` 镜像，与源码构建分开。
 当前源码需要自行构建时传入 `--build`；镜像拉取失败会明确停止，不会悄悄运行旧镜像。
 交互式安装完成后进入分级管理菜单，可管理服务、连接配置及 IP 情报；`--non-interactive`
@@ -60,7 +60,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 没有交互终端时，完整连接信息采用默认监听地址与端口；必需连接缺失仍会明确报错。
 部署失败会输出失败阶段、包括已退出容器的状态与隐藏凭据后的最近日志。
 `initialize-data` 通过一次性任务准备数据目录，成功后自动移除，不留在常驻编排中；
-`site-admin`、`finance` 和已启用的 `login-probe` 必须持续运行且健康。
+`site-admin`、`finance` 必须持续运行且健康。
 
 自动发现适用于本机 Docker 中可明确识别的 PostgreSQL／MySQL 端点。已有 `.env` 或系统连接配置优先保留；外部数据库、无法唯一映射的容器、不可达的 loopback 地址须提供 Yunlan 容器可访问的 DSN，密码在交互提示中不回显。SQLite、ClickHouse 不在自动接入支持范围内。
 
@@ -112,7 +112,7 @@ http://127.0.0.1:18080
 正式网页登录使用现有 NewAPI 站长账号密码，保留源站的验证码和二次验证。
 圈钱中心共用站长登录，不另设财务口令。
 
-`ADMIN_TOKEN`、`FINANCE_PROXY_SECRET` 和 `PROBE_SHARED_SECRET`
+`ADMIN_TOKEN` 和 `FINANCE_PROXY_SECRET`
 由安装器为缺省项生成随机值；已有值保留，不打印在终端。
 它们是程序与机器服务凭据，不是站长账号密码。
 
@@ -160,16 +160,19 @@ docker compose --project-name yunlan -f .yunlan.runtime.yaml down
 ```
 
 更新和停止均不删除持久数据卷。备份需要同时保存 `.env`、IP 情报目录，
-以及 `yunlan_site-admin-data`、`yunlan_finance-data`、`yunlan_probe-data` 数据卷。
+以及 `yunlan_site-admin-data`、`yunlan_finance-data` 数据卷。历史废弃服务的数据卷不会自动删除。
 系统连接页保存的连接配置位于主服务数据卷内。
 
-探针在 `LOGIN_PROBE_ENABLED=true` 时启动；登录控制台和认证入口需配置相应反代路由，
-模型调用仍转发原 NewAPI。运行状态与真实来源、AI、钉钉投递是否接通分开核对，
+登录成功记录来自日志库的 `audit_logs`，兼容历史 `logs.type=7`。
+同步账号、时间、IP、登录方式与 User-Agent，不注入脚本、不改反向代理或 NewAPI 项目。
+注册 IP 相关分析已移除。旧探针服务与端口不再创建，旧配置项在成功升级后清理；
+数据卷与已保存的登录记录保留。曾手工将 NewAPI 反代到旧探针的安装，先恢复原上游再升级。
+运行状态与真实来源、AI、钉钉投递是否接通分开核对，
 具体见 [集成运行与部署](integrated-deployment.md)。
 
 发布前在 Linux Docker 中启动全部服务，验证网页登录、首页和财务代理，
 并用 Compose 2.16 重建容器核对兼容性。镜像发布后还会从空目录运行远程一键安装，
-核对下载源码与三个已运行镜像的提交一致，重测网页登录和财务代理。
+核对下载源码与两个已运行镜像的提交一致，重测网页登录和财务代理。
 同时复现旧双文件标签，验证迁移后 Compose 列表只返回单个存在的文件路径，
-使用相同文件读取容器和日志；覆盖初始化容器、旧探针、外部网络与 Compose 2.16。
+使用相同文件读取容器和日志；覆盖初始化容器、废弃服务清理、外部网络与 Compose 2.16。
 这些验证不代表已经在目标服务器部署。

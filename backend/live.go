@@ -219,14 +219,14 @@ func readTopModels(ctx context.Context, db queryDB, window TimeRange) ([]ModelUs
 	rows, err := db.query(ctx, `SELECT model_name, COUNT(*), COALESCE(SUM(quota), 0) AS total_quota,
 		COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)
 		FROM logs WHERE created_at >= ? AND created_at < ? AND type = ? AND model_name <> ''
-		GROUP BY model_name ORDER BY total_quota DESC, COUNT(*) DESC, model_name ASC LIMIT 5`,
+		GROUP BY model_name ORDER BY total_quota DESC, COUNT(*) DESC, model_name ASC`,
 		unixBoundary(window.Start), unixBoundary(window.End), logConsume,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	models := make([]ModelUsage, 0, 5)
+	models := make([]ModelUsage, 0)
 	for rows.Next() {
 		var model ModelUsage
 		if err := rows.Scan(&model.Model, &model.Requests, &model.Quota, &model.Tokens); err != nil {

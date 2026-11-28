@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Activity, FileSearch, KeyRound, Loader2, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react'
+import { Activity, FileSearch, KeyRound, Loader2, RefreshCw, ShieldCheck } from 'lucide-react'
 import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { Notice } from './ModuleUI'
 import { Badge } from './components/ui/badge'
@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { ScrollRegion } from './components/ScrollRegion'
 import { RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
 import type { ManualRiskReview, RelatedRiskEvidence } from './RiskEvidence'
+import { useIPDetails } from './IPDetailsContext'
 
 type RiskFeatures = {
   calls: number
@@ -27,10 +28,8 @@ type RiskFeatures = {
   attempted_account_failures: number
   pending_logins: number
   new_browser_logins: number
-  registration_successes: number
   call_ips: string[]
   login_ips: string[]
-  registration_ips: string[]
   failure_rate?: number
   previous_failure_rate?: number
   failure_baseline_available?: boolean
@@ -113,7 +112,7 @@ const aiLabels: Record<string, string> = {
   invalid: '响应格式无效',
 }
 const sourceLabels: Record<string, string> = {
-  api_call: 'API 调用', login: '用户登录', registration: '用户注册', login_registration: '成功登录 / 注册',
+  api_call: 'API 调用', login: '用户登录', login_registration: '历史登录关联',
 }
 const findingLabels: Record<string, { title: string; description: string }> = {
   token_fanout_with_burst: {
@@ -134,7 +133,7 @@ const findingLabels: Record<string, { title: string; description: string }> = {
   },
   shared_verified_browser_accounts: {
     title: '同浏览器多账号认证',
-    description: '同一 BrowserID 成功登录或注册的账号数达到阈值；共享浏览器等正常解释仍需人工核实。',
+    description: '已有历史中同一 BrowserID 成功登录的账号数达到阈值；共享浏览器等正常解释仍需人工核实。',
   },
   shared_token_accounts: {
     title: '多账号共享调用令牌',
@@ -195,12 +194,16 @@ function Metric({ label, children }: { label: string; children: ReactNode }) {
   </div>
 }
 
-function SourceDetails({ title, icon, rows, ips }: {
+function SourceDetails({ title, icon, rows, ips, source, userId, range }: {
   title: string
   icon: ReactNode
   rows: { label: string; value: ReactNode; detail: string }[]
   ips: string[]
+  source: 'api_call' | 'login'
+  userId: number
+  range: { start: number; end: number }
 }) {
+  const { openIP } = useIPDetails()
   return <section className="min-w-0 space-y-3">
     <h4 className="flex items-center gap-2 text-sm font-semibold">{icon}{title}</h4>
     <Table className="min-w-[460px]">
@@ -218,7 +221,7 @@ function SourceDetails({ title, icon, rows, ips }: {
     <div className="space-y-2">
       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">{title} IP <Badge variant="secondary" className="px-1.5 py-0 font-normal">{count(ips.length)}</Badge></div>
       {ips.length ? <ScrollRegion label={`${title} IP 列表`} size="sm" className="flex flex-wrap gap-1.5 rounded-xl border bg-muted/10 p-3">
-        {ips.map(ip => <code key={ip} className="max-w-full break-all rounded border bg-muted/30 px-2 py-1 text-xs">{ip}</code>)}
+        {ips.map(ip => <button key={ip} type="button" className="ip-inline-button max-w-full break-all font-mono text-xs" onClick={() => openIP({ ip, source, userId, ...range, period: 'custom' })}>{ip}</button>)}
       </ScrollRegion> : <p className="text-xs text-muted-foreground">当前窗口暂无该来源的已观测 IP。</p>}
     </div>
   </section>
@@ -330,7 +333,7 @@ export default function UserRiskAnalysisPanel({
         {!analysis.history_complete && <Notice kind="warning">调用历史覆盖尚未确认完整，当前分数仅反映已观测事件，自动处置资格已抑制。</Notice>}
       </div>
 
-      <SourceDetails title="API 调用" icon={<Activity className="h-4 w-4 text-primary" />} ips={features.call_ips ?? []} rows={[
+      <SourceDetails title="API 调用" source="api_call" userId={userId} range={{ start: analysis.window_start, end: analysis.window_end }} icon={<Activity className="h-4 w-4 text-primary" />} ips={features.call_ips ?? []} rows={[
         { label: '调用次数', value: count(features.calls), detail: '仅统计 API 调用事件' },
         { label: '成功 / 失败', value: `${count(features.successful_calls)} / ${count(features.failed_calls)}`, detail: '当前分析窗口' },
         { label: '峰值 RPM', value: count(features.peak_rpm), detail: '单分钟最高调用次数' },
@@ -344,7 +347,7 @@ export default function UserRiskAnalysisPanel({
         { label: '额度消耗增幅', value: features.previous_quota > 0 ? `${(features.quota_burst_ratio ?? 0).toFixed(2)} 倍` : '基线不足', detail: '当前消耗 / 上一等长窗口消耗' },
       ]} />
 
-      <SourceDetails title="用户登录" icon={<KeyRound className="h-4 w-4 text-primary" />} ips={features.login_ips ?? []} rows={[
+      <SourceDetails title="用户登录" source="login" userId={userId} range={{ start: analysis.window_start, end: analysis.window_end }} icon={<KeyRound className="h-4 w-4 text-primary" />} ips={features.login_ips ?? []} rows={[
         { label: '成功登录', value: count(features.login_successes), detail: '已确认关联该账号' },
         { label: '认证失败', value: count(features.login_failures), detail: '已确认关联该账号' },
         { label: '未认证账号尝试', value: count(features.attempted_account_failures), detail: '填写了该账号，关联未经认证' },
@@ -352,12 +355,8 @@ export default function UserRiskAnalysisPanel({
         { label: '新浏览器登录', value: count(features.new_browser_logins), detail: '可用历史中未见过的浏览器' },
       ]} />
 
-      <SourceDetails title="用户注册" icon={<UserPlus className="h-4 w-4 text-primary" />} ips={features.registration_ips ?? []} rows={[
-        { label: '注册成功', value: count(features.registration_successes), detail: '仅统计注册事件' },
-        { label: '已观测出口', value: count(features.registration_ips?.length ?? 0), detail: '仅来自当前窗口内的注册事件' },
-      ]} />
-      <p className="text-xs leading-relaxed text-muted-foreground">调用、登录和注册分别统计。IP 仅反映已观测出口，代理或 VPN 属性不直接构成恶意结论。</p>
-      <RiskRelatedEvidence evidence={analysis.related_evidence} truncated={analysis.related_evidence_truncated} />
+      <p className="text-xs leading-relaxed text-muted-foreground">调用与登录分别统计。IP 仅反映已观测出口，代理或 VPN 属性不直接构成恶意结论。</p>
+      <RiskRelatedEvidence evidence={analysis.related_evidence} truncated={analysis.related_evidence_truncated} range={{ start: analysis.window_start, end: analysis.window_end }} />
       {!!features.model_failures?.length && <section className="space-y-3"><h4 className="text-sm font-semibold">模型质量复核</h4><Table className="min-w-[460px]" containerClassName="scroll-region scroll-region--sm" containerLabel="模型调用质量"><TableHeader><TableRow><TableHead>模型</TableHead><TableHead>调用 / 失败</TableHead><TableHead>当前失败率</TableHead><TableHead>上一窗口失败率</TableHead></TableRow></TableHeader><TableBody>{features.model_failures.map(model => <TableRow key={model.model}><TableCell className="max-w-64 break-all text-xs">{model.model}</TableCell><TableCell className="text-xs">{count(model.calls)} / {count(model.failures)}</TableCell><TableCell>{(model.failure_rate * 100).toFixed(1)}%</TableCell><TableCell>{model.previous_calls ? `${(model.previous_failure_rate * 100).toFixed(1)}%` : '样本不足'}</TableCell></TableRow>)}</TableBody></Table>{analysis.model_failures_truncated && <p className="text-xs text-amber-600">显示失败次数最多的前 20 个模型，规则计算覆盖全部模型。</p>}</section>}
 
       <section className="min-w-0 space-y-3">

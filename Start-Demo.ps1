@@ -77,7 +77,6 @@ $demoEnvironment = @{
     NEWAPI_UPSTREAM = ''
     NEWAPI_ADMIN_TOKEN = ''
     NEWAPI_ADMIN_USER_ID = ''
-    PROBE_SHARED_SECRET = ''
     GEOIP_CITY_PATH = ''
     GEOIP_ASN_PATH = ''
     GEOIP_ISP_PATH = ''

@@ -171,6 +171,8 @@ func (s *dashboardService) modelLogAnalysisHTTP(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "模型分析时间范围无效。"})
 		return
 	}
+	window = s.clampLogTimeRange(window)
+	buckets = trendBuckets(window, filter.period, location)
 	data := modelLogAnalysisData{
 		Mode: s.config.Mode, Period: filter.period, Timezone: s.config.Timezone,
 		Range: window, GeneratedAt: window.End, QuotaPerUnit: s.config.QuotaPerUnit,
@@ -400,6 +402,9 @@ func (data *modelLogAnalysisData) readModels(ctx context.Context, tx *sql.Tx, qu
 }
 
 func (data *modelLogAnalysisData) readTrend(ctx context.Context, tx *sql.Tx, query modelLogQuery) error {
+	if len(data.Trend) == 0 {
+		return nil
+	}
 	var bucket strings.Builder
 	var args []any
 	bucket.WriteString("CASE")

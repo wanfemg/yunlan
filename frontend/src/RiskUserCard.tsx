@@ -65,6 +65,7 @@ export type RiskUserCardProps = {
   username?: string
   tokenVersion?: number
   initialTab?: 'overview' | 'usage' | 'login' | 'risk' | 'checkins'
+  observationRange?: { start: number; end: number }
   onUnauthorized: () => void
 }
 const activityLabels: Record<string, string> = {
@@ -75,7 +76,7 @@ const intensityLabels: Record<string, string> = {
   none: '无调用', low: '低频', regular: '常规', high: '高频', dense: '密集',
 }
 
-export default function RiskUserCard({ userId, username, tokenVersion = 0, initialTab = 'overview', onUnauthorized }: RiskUserCardProps) {
+export default function RiskUserCard({ userId, username, tokenVersion = 0, initialTab = 'overview', observationRange, onUnauthorized }: RiskUserCardProps) {
   const [tab, setTab] = useState<string>(initialTab)
   const [revision, setRevision] = useState(0)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -183,7 +184,7 @@ export default function RiskUserCard({ userId, username, tokenVersion = 0, initi
         </dl>
       </TabsContent>
       <TabsContent value="login" className="mt-5">
-        <UserLoginObservations key={user.id} userId={user.id} username={user.username} tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} />
+        <UserLoginObservations key={user.id} userId={user.id} username={user.username} tokenVersion={tokenVersion} range={observationRange} onUnauthorized={onUnauthorized} />
       </TabsContent>
       <TabsContent value="risk" className="mt-5">
         <UserRiskAnalysisPanel key={user.id} userId={user.id} username={user.username} tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} />

@@ -73,16 +73,15 @@ clear_compose_environment() {
   # Match deploy.sh: persisted .env remains authoritative over the shell environment.
   unset APP_MODE MAIN_DB_DRIVER MAIN_DB_DSN LOG_DB_DRIVER LOG_DB_DSN \
     MANAGEMENT_DB_DRIVER MANAGEMENT_DB_DSN NEWAPI_UPSTREAM NEWAPI_ADMIN_TOKEN \
-    NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT LOGIN_PROBE_ENABLED \
-    PROBE_BIND_ADDRESS PROBE_HOST_PORT PROBE_TRUSTED_PROXIES \
-    SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET PROBE_SHARED_SECRET \
+    NEWAPI_ADMIN_USER_ID BIND_ADDRESS HOST_PORT \
+    SITEADMIN_COOKIE_SECURE TIMEZONE ADMIN_TOKEN FINANCE_PROXY_SECRET \
     GEOIP_CITY_PATH GEOIP_ASN_PATH GEOIP_ISP_PATH GEOIP_ANONYMOUS_PATH \
     IP_INTELLIGENCE_DIR NETWORK_HISTORY_COMPLETE DATA_DIR SITEADMIN_CONFIG_FILE \
-    QUOTA_PER_UNIT YUNLAN_IMAGE YUNLAN_FINANCE_IMAGE YUNLAN_PROBE_IMAGE
+    QUOTA_PER_UNIT YUNLAN_IMAGE YUNLAN_FINANCE_IMAGE
 }
 
 build_compose_args() {
-  local probe_enabled runtime_compose
+  local runtime_compose
   local -a prepare_args
   [[ -f "$ROOT_DIR/.env" ]] || {
     printf 'yunlan: 尚未生成 .env 配置。请先打开“连接配置”运行部署向导。\n' >&2
@@ -97,23 +96,17 @@ build_compose_args() {
     return 1
   fi
   command -v python3 >/dev/null 2>&1 || {
-    printf 'yunlan: 读取登录探针配置需要 Python 3。\n' >&2
-    return 1
-  }
-  probe_enabled="$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read LOGIN_PROBE_ENABLED)" || {
-    printf 'yunlan: 无法读取登录探针配置，已停止管理操作。\n' >&2
+    printf 'yunlan: 读取安装配置需要 Python 3。\n' >&2
     return 1
   }
 
   clear_compose_environment
   prepare_args=(--root "$ROOT_DIR")
-  if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then prepare_args+=(--probe); fi
   runtime_compose="$(python3 "$ROOT_DIR/scripts/prepare-compose.py" "${prepare_args[@]}")" || return 1
   [[ "$runtime_compose" == "$ROOT_DIR/.yunlan.runtime.yaml" ]] || return 1
   COMPOSE_ARGS=(docker compose --project-name yunlan --project-directory "$ROOT_DIR" --env-file "$ROOT_DIR/.env" -f "$runtime_compose")
   INITIALIZATION_ARGS=(docker compose --project-name yunlan --project-directory "$ROOT_DIR" --env-file "$ROOT_DIR/.env" -f "$ROOT_DIR/compose.yaml")
   VERIFY_ARGS=(--project-name yunlan --mode "$(python3 "$ROOT_DIR/scripts/configure-install.py" --root "$ROOT_DIR" --read APP_MODE)" --compose-file "$runtime_compose")
-  if [[ "$probe_enabled" == true || "$probe_enabled" == 1 ]]; then VERIFY_ARGS+=(--probe); fi
 }
 
 start_services() {
@@ -203,7 +196,7 @@ help_menu() {
   printf '\n========== 帮助 ==========\n'
   cat <<'HELP'
 安装 / 更新：调用仓库根目录的 install.sh --update，仅快进更新源码并保留配置与数据。
-服务管理：使用当前 .env、NewAPI 网络 overlay 和已启用的登录探针 profile 管理容器。
+服务管理：使用当前 .env 与 NewAPI 网络 overlay 管理后台和财务容器。
 连接配置：调用 deploy.sh 检查已有连接、补全缺失配置并部署；已有连接在后台系统连接页修改。
 IP 情报：查看情报状态或提交后台更新任务；下载的数据保存在 data/ip-intelligence。
 

@@ -56,7 +56,13 @@ class ChineseArgumentParser(argparse.ArgumentParser):
 
 
 KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
-SAFE_READ_KEYS = {"APP_MODE", "LOGIN_PROBE_ENABLED"}
+SAFE_READ_KEYS = {"APP_MODE"}
+DEPRECATED_PROBE_KEYS = {
+    "LOGIN_PROBE_ENABLED", "PROBE_AUTO_INJECT", "PROBE_SHARED_SECRET",
+    "PROBE_BIND_ADDRESS", "PROBE_HOST_PORT", "PROBE_TRUSTED_PROXIES",
+    "PROBE_NEWAPI_UPSTREAM", "PROBE_NGINX_CONF", "PROBE_ENTRY_ORIGIN",
+    "YUNLAN_PROBE_IMAGE",
+}
 SAVED_CONNECTION_KEYS = {
     "APP_MODE", "MAIN_DB_DRIVER", "MAIN_DB_DSN", "LOG_DB_DRIVER", "LOG_DB_DSN",
     "MANAGEMENT_DB_DRIVER", "MANAGEMENT_DB_DSN", "NEWAPI_UPSTREAM",
@@ -412,9 +418,9 @@ def main():
         "APP_MODE", "MAIN_DB_DRIVER", "MAIN_DB_DSN", "LOG_DB_DRIVER", "LOG_DB_DSN",
         "MANAGEMENT_DB_DRIVER", "MANAGEMENT_DB_DSN", "NEWAPI_UPSTREAM",
         "NEWAPI_ADMIN_TOKEN", "NEWAPI_ADMIN_USER_ID", "BIND_ADDRESS", "HOST_PORT",
-        "LOGIN_PROBE_ENABLED", "SITEADMIN_COOKIE_SECURE", "TIMEZONE",
-        "ADMIN_TOKEN", "FINANCE_PROXY_SECRET", "PROBE_SHARED_SECRET",
-        "YUNLAN_IMAGE", "YUNLAN_FINANCE_IMAGE", "YUNLAN_PROBE_IMAGE",
+        "SITEADMIN_COOKIE_SECURE", "TIMEZONE",
+        "ADMIN_TOKEN", "FINANCE_PROXY_SECRET",
+        "YUNLAN_IMAGE", "YUNLAN_FINANCE_IMAGE",
     )
     for key in allowed:
         if os.environ.get(key):
@@ -595,9 +601,12 @@ def main():
         updates["HOST_PORT"] = port
         if values.get("SITEADMIN_COOKIE_SECURE", "auto") not in ("auto", "true", "false"):
             raise InstallError("SITEADMIN_COOKIE_SECURE 只能设置为 auto、true 或 false。")
-        for key in ("ADMIN_TOKEN", "FINANCE_PROXY_SECRET", "PROBE_SHARED_SECRET"):
+        for key in ("ADMIN_TOKEN", "FINANCE_PROXY_SECRET"):
             if not values.get(key):
                 updates[key] = secrets.token_hex(32)
+        lines = [line for line in lines
+                 if line.partition("=")[0].strip() not in DEPRECATED_PROBE_KEYS
+                 or not line.partition("=")[1]]
         update_env(path, lines, updates)
         os.chmod(path, 0o600)
         if detected_networks:

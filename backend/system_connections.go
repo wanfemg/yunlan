@@ -33,8 +33,9 @@ var connectionSecrets = map[string]bool{
 }
 
 type savedConnections struct {
-	Values  map[string]string `json:"values"`
-	SavedAt int64             `json:"saved_at"`
+	Values       map[string]string `json:"values"`
+	SavedAt      int64             `json:"saved_at"`
+	LogReadStart int64             `json:"log_read_start,omitempty"`
 }
 
 type connectionCheck struct {
@@ -122,6 +123,7 @@ func loadSavedConnectionConfig(getenv func(string) string) (Config, error) {
 		return getenv(key)
 	})
 	if err == nil {
+		config.LogReadStart, err = readLockedLogStart(settingsPath, saved.LogReadStart)
 		config.connectionBase = base
 		config.connectionLoaded = cloneConnectionValues(saved.Values)
 		config.connectionIgnored = ignored
@@ -160,7 +162,7 @@ func writePrivateJSON(path string, value any) error {
 }
 
 func (s *dashboardService) connectionCandidate(saved savedConnections) (Config, error) {
-	return loadConfig(func(key string) string {
+	config, err := loadConfig(func(key string) string {
 		if value, found := saved.Values[key]; found {
 			return value
 		}
@@ -169,11 +171,16 @@ func (s *dashboardService) connectionCandidate(saved savedConnections) (Config, 
 		}
 		return os.Getenv(key)
 	})
+	if err == nil {
+		config.LogReadStart, err = readLockedLogStart(s.config.ConnectionSettingsFile, saved.LogReadStart)
+	}
+	return config, err
 }
 
 type connectionDraft struct {
-	Values       map[string]string `json:"values"`
-	ClearSecrets []string          `json:"clear_secrets"`
+	Values       map[string]string  `json:"values"`
+	ClearSecrets []string           `json:"clear_secrets"`
+	LogReadStart *logReadStartDraft `json:"log_read_start,omitempty"`
 }
 
 func (s *dashboardService) mergeConnectionDraft(draft connectionDraft) (savedConnections, Config, error) {
@@ -207,6 +214,14 @@ func (s *dashboardService) mergeConnectionDraft(draft connectionDraft) (savedCon
 		// loadConfig emits field names only, never a raw DSN or credential.
 		return saved, Config{}, err
 	}
+	if draft.LogReadStart != nil {
+		value, err := resolveLogReadStart(*draft.LogReadStart, candidate.LogReadStart, userClock(s).Unix())
+		if err != nil {
+			return saved, Config{}, err
+		}
+		candidate.LogReadStart, saved.LogReadStart = value, value
+	}
+	saved.LogReadStart = candidate.LogReadStart
 	previous, previousErr := readConnections(s.config.ConnectionSettingsFile)
 	if previousErr != nil {
 		return saved, Config{}, previousErr
@@ -309,10 +324,11 @@ func (s *dashboardService) connectionView(saved savedConnections, config Config)
 		"restart_required": !reflect.DeepEqual(saved.Values, s.config.connectionLoaded) && len(saved.Values) > 0,
 		"active_mode":      s.config.Mode, "checks": s.connectionChecks(config),
 		"preview_isolated": s.config.connectionIgnored,
+		"log_read_start":   logReadStartView(config.LogReadStart, s.config.Timezone, userClock(s).Unix()),
 		"integrations": gin.H{
-			"probe_configured":   s.config.ProbeSharedSecret != "",
-			"finance_configured": s.config.FinanceUpstream != nil,
-			"newapi_configured":  config.NewAPIUpstream != nil && config.NewAPIAdminToken != "" && config.NewAPIAdminUserID > 0,
+			"login_audit_configured": s.config.Mode == "demo" || s.logs.db != nil,
+			"finance_configured":     s.config.FinanceUpstream != nil,
+			"newapi_configured":      config.NewAPIUpstream != nil && config.NewAPIAdminToken != "" && config.NewAPIAdminUserID > 0,
 		},
 	}
 }
@@ -348,8 +364,25 @@ func (s *dashboardService) saveSystemConnectionsHTTP(c *gin.Context) {
 		return
 	}
 	saved.SavedAt = time.Now().Unix()
+	if draft.LogReadStart != nil {
+		if err := lockLogReadStart(s.config.ConnectionSettingsFile, config.LogReadStart); err != nil {
+			c.JSON(409, gin.H{"success": false, "error": err.Error()})
+			return
+		}
+		s.logReadFloor.Store(config.LogReadStart)
+		if s.dashboardCache != nil {
+			s.dashboardCache.Invalidate()
+		}
+		if s.network != nil {
+			s.network.revision.Add(1)
+		}
+	}
 	if writePrivateJSON(s.config.ConnectionSettingsFile, saved) != nil {
-		c.JSON(503, gin.H{"success": false, "error": "连接配置保存失败，请检查数据目录权限。"})
+		message := "连接配置保存失败，请检查数据目录权限。"
+		if draft.LogReadStart != nil {
+			message = "日志读取起点已锁定并生效，但其他连接配置保存失败；刷新后核实，起点不能修改。"
+		}
+		c.JSON(503, gin.H{"success": false, "error": message})
 		return
 	}
 	c.JSON(200, gin.H{"success": true, "data": s.connectionView(saved, config)})

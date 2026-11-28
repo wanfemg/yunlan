@@ -72,6 +72,10 @@ func (s *dashboardService) tokenNetworkCounts(ctx context.Context, start, end in
 	if start < 0 || end <= start {
 		return nil, errors.New("调用出口统计时间范围无效")
 	}
+	start, end = s.clampLogWindow(start, end)
+	if start >= end {
+		return map[int64]*tokenNetworkCounts{}, nil
+	}
 	status, err := s.network.SyncCalls(ctx)
 	if err != nil {
 		return nil, errors.New("调用日志同步未完成，出口统计暂不可用")

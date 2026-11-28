@@ -58,6 +58,10 @@ func (s *dashboardService) taskRelatedLogsHTTP(c *gin.Context) {
 			return
 		}
 		task := demoTaskLog(id, now)
+		if taskTimeSeconds(task.SubmitTime) < s.logReadStart() {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务早于已锁定的日志读取起点"})
+			return
+		}
 		response.TaskID = task.TaskID
 		switch task.Status {
 		case "SUCCESS", "IN_PROGRESS", "FAILURE":
@@ -100,6 +104,9 @@ func (s *dashboardService) readTaskRelatedUsage(ctx context.Context, taskRowID i
 	if result.TaskID == "" || userID <= 0 {
 		return nil
 	}
+	if taskTimeSeconds(submittedAt) < s.logReadStart() {
+		return sql.ErrNoRows
+	}
 	// Scope candidates by user and encoded task ID. Parse the JSON field before accepting any match.
 	taskJSON, err := json.Marshal(result.TaskID)
 	if err != nil {
@@ -109,7 +116,7 @@ func (s *dashboardService) readTaskRelatedUsage(ctx context.Context, taskRowID i
 		FROM logs WHERE user_id = ? AND created_at >= ? AND type IN (?, ?, ?)
 		AND other LIKE ? ESCAPE '!' AND other LIKE ? ESCAPE '!'
 		ORDER BY created_at DESC, id DESC LIMIT ?`,
-		userID, max(0, taskTimeSeconds(submittedAt)-120), logConsume, logError, taskLogRefund,
+		userID, max(0, taskTimeSeconds(submittedAt)-120, s.logReadStart()), logConsume, logError, taskLogRefund,
 		taskLogContains(`"task_id"`), taskLogContains(string(taskJSON)), taskUsageMaxCandidates+1)
 	if err != nil {
 		return err

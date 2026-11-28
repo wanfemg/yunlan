@@ -51,8 +51,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/wanfemg/yunlan/main/install.
 
 真实数据连接与机器服务检查入口：导航栏 **系统连接**（`/system`）。
 本轮接通内容、IP 维护说明见 [功能落地与连接说明](docs/delivery-integration.md)，
-Windows 集成启动、Docker 三服务和探针入口配置见
+Windows 集成启动、Docker 后台与财务服务配置见
 [集成运行与部署](docs/integrated-deployment.md)。
+
+系统连接支持一次性锁定全局日志读取起点，可选服务器当前时间或自定义时间。
+IP 采集与情报维护随后台自动运行。账号矩阵按登录出口、调用出口与令牌关联筛选，
+用户、IP、令牌下钻沿用同一时间窗口；共享出口不直接触发封禁。
 
 ## 本地全量测试数据
 
@@ -63,7 +67,7 @@ Windows 集成启动、Docker 三服务和探针入口配置见
 正式模式使用已配置 NewAPI 的站长账号密码，并保留其二次验证；
 登录配置和会话说明见 [站长账号登录](docs/owner-login.md)。
 
-样本覆盖首页、用户管理、调用／登录／注册 IP、风控、日志分析、
+样本覆盖首页、用户管理、调用／登录 IP、风控、日志分析、
 任务日志、令牌管理、自动分组、兑换码和财务各页面。页面的筛选、
 分页、详情、导出及已经实现的管理操作使用正常接口，操作仅影响本地
 演示状态。财务推送和报告操作只在临时库产生本地记录。
@@ -96,7 +100,7 @@ http://127.0.0.1:18080
 宝塔「从文件导入」填写安装目录内 `.yunlan.runtime.yaml` 的完整路径。
 查看日志和停止服务时使用相同 Compose 项目名 `yunlan`，不要加 `down -v` 删除数据卷。
 
-The standard Compose setup starts the site admin and integrated finance service. The login/registration probe is an optional Compose profile. See the [integrated deployment guide](docs/integrated-deployment.md).
+The standard Compose setup starts the site admin and integrated finance service. Login IP, client User-Agent and authentication method are imported from native NewAPI audit logs without an additional gateway or changes to NewAPI. See the [integrated deployment guide](docs/integrated-deployment.md).
 
 The navigation has two separate log pages. 日志分析 aggregates per-model success, failures, and suspected empty responses from the NewAPI log database (or the main database when no separate log database is configured). 任务日志 reads asynchronous generation records from the main database's `tasks` table. For live mode, give the corresponding database accounts `SELECT` access to `logs` and `tasks`.
 
@@ -202,7 +206,7 @@ without connecting to a live NewAPI instance.
 | Risk actions | `POST /api/risk/actions`, `/api/risk/actions/:id/release`, `/api/risk/actions/:id/reconcile` |
 | AI connection and schema check | `POST /api/risk/ai/test` |
 
-IP queries require one `source`: `api_call` (default), `login`, or `registration`.
+IP queries require one `source`: `api_call` (default) or `login`.
 Supported `period` values are `1h`, `3h`, `6h`, `12h`, `24h`, `3d`, `7d`, `30d`,
 and `90d`; the default is `7d`. Network relationships are paginated using `page`
 and `page_size`. Aggregates process all retained events, including more than
@@ -280,22 +284,25 @@ real evaluation and store evidence while skipping mutations. Automatic actions
 default off, dry-run defaults on, and incomplete historical coverage suppresses
 automatic actions. Initial rules combine a configured request burst with token
 exit fanout and an increase over the preceding window; a first observed peak
-only requests review. Login or registration exits differing from API exits,
+only requests review. Login exits differing from API exits,
 shared IPs, and proxy labels do not independently trigger bans.
 AI is explicitly configured, called only by assessment/test/scan operations,
 receives aggregate evidence, and cannot authorize an action on its own.
 `GET /api/risk/users/:id/analysis` does not call AI.
 
-The independent [login probe](login-probe/README.md) supplies only login and
-registration events. It does not replace the usage-log IP pipeline. Its
-`PROBE_SHARED_SECRET` is a machine transport key, not a human login password.
+Native NewAPI successful login audits supply account, time, IP, login method
+and User-Agent. Current versions use `audit_logs`; older versions use
+`logs.type=7`. Both are read from the configured log database. User-Agent is
+client information, not a stable device identity. Failed login attempts and
+browser fingerprints are not invented. Registration IP analysis has been removed.
+The independent probe, HTML injection and ingress modification are removed.
 
-Maintainer validation commands (the full suite was not run for this publication):
-backend `go test ./...`, `go vet ./...`, and `go build .`; repeat
-these in `login-probe/`. The optional `NETWORK_TEST_MMDB_DIR` enables tests
+Maintainer validation commands:
+backend `go test ./...`, `go vet ./...`, and `go build .`.
+The optional `NETWORK_TEST_MMDB_DIR` enables tests
 against external MaxMind test fixtures. Real-instance SQL permissions, schema
-compatibility, NewAPI administrative credentials, and the site's proxy/CSP
-settings require instance-specific integration checks.
+compatibility and NewAPI administrative credentials require instance-specific
+integration checks.
 
 ## License
 

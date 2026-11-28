@@ -603,6 +603,7 @@ func (s *dashboardService) demoTokenAnalysisHTTP(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	start = max(start, s.logReadStart())
 	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
 	defer cancel()
 	records, err := s.demoTokenRecords(ctx)

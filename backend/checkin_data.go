@@ -144,9 +144,9 @@ func (s *dashboardService) readCheckinUsage(ctx context.Context, f checkinFilter
 		COALESCE(SUM(CASE WHEN type=? THEN quota ELSE 0 END),0),
 		COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END),
 		COALESCE(SUM(CASE WHEN type=? AND created_at>=? AND created_at<? THEN quota ELSE 0 END),0),
-		MAX(created_at) FROM logs WHERE user_id>0 AND created_at<=? AND type IN (?,?) GROUP BY user_id`,
-		logConsume, f.start.Unix(), f.end.Unix(), logConsume, f.start.Unix(), f.end.Unix(),
-		f.AsOf, logConsume, logError)
+		MAX(created_at) FROM logs WHERE user_id>0 AND created_at>=? AND created_at<=? AND type IN (?,?) GROUP BY user_id`,
+		logConsume, max(f.start.Unix(), s.logReadStart()), f.end.Unix(), logConsume, max(f.start.Unix(), s.logReadStart()), f.end.Unix(),
+		s.logReadStart(), f.AsOf, logConsume, logError)
 	if err != nil {
 		return nil, checkinStatus("logs", "调用日志", errors.New("查询失败或版本字段不支持"), false), err
 	}
