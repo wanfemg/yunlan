@@ -407,12 +407,16 @@ func (data *modelLogAnalysisData) readTrend(ctx context.Context, tx *sql.Tx, que
 	}
 	var bucket strings.Builder
 	var args []any
-	bucket.WriteString("CASE")
-	for index, point := range data.Trend[1:] {
-		bucket.WriteString(" WHEN created_at < ? THEN " + strconv.Itoa(index))
-		args = append(args, unixBoundary(point.At))
+	if len(data.Trend) == 1 {
+		bucket.WriteString("0")
+	} else {
+		bucket.WriteString("CASE")
+		for index, point := range data.Trend[1:] {
+			bucket.WriteString(" WHEN created_at < ? THEN " + strconv.Itoa(index))
+			args = append(args, unixBoundary(point.At))
+		}
+		bucket.WriteString(" ELSE " + strconv.Itoa(len(data.Trend)-1) + " END")
 	}
-	bucket.WriteString(" ELSE " + strconv.Itoa(len(data.Trend)-1) + " END")
 	empty, unknown := query.emptyExpressions()
 	statement := "SELECT period_bucket,COUNT(*),SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END), " +
 		"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END),SUM(empty_value),SUM(unknown_value) " +
