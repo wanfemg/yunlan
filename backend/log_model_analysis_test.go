@@ -144,13 +144,13 @@ func TestModelLogRealDatabases(t *testing.T) {
 	for _, dialect := range []string{"postgres", "mysql"} {
 		t.Run(dialect, func(t *testing.T) {
 			db := modelStatisticsDatabase(t, dialect)
-			exec := func(statement string, arguments ...any) {
+			exec := func(t *testing.T, statement string, arguments ...any) {
 				t.Helper()
 				if _, err := db.ExecContext(t.Context(), bindQuery(dialect, statement), arguments...); err != nil {
 					t.Fatal(err)
 				}
 			}
-			exec(`CREATE TABLE logs (
+			exec(t, `CREATE TABLE logs (
 				id BIGINT PRIMARY KEY,created_at BIGINT,user_id BIGINT,type INT,
 				model_name VARCHAR(255),completion_tokens BIGINT,quota BIGINT,
 				username VARCHAR(64),channel BIGINT)`)
@@ -164,9 +164,9 @@ func TestModelLogRealDatabases(t *testing.T) {
 				{7, 90, 42, 2, "excluded-before-start", 2, 80, "alice", 1},
 				{8, 150, 42, 7, "excluded-login", 0, 0, "alice", 1},
 			} {
-				exec("INSERT INTO logs VALUES (?,?,?,?,?,?,?,?,?)", row...)
+				exec(t, "INSERT INTO logs VALUES (?,?,?,?,?,?,?,?,?)", row...)
 			}
-			snapshot := func() []string {
+			snapshot := func(t *testing.T) []string {
 				t.Helper()
 				rows, err := db.QueryContext(t.Context(), "SELECT * FROM logs ORDER BY id")
 				if err != nil {
@@ -192,9 +192,9 @@ func TestModelLogRealDatabases(t *testing.T) {
 				}
 				return values
 			}
-			before := snapshot()
+			before := snapshot(t)
 			filter := modelLogFilters{period: Period24Hours, page: 1, pageSize: 20, sort: "request_count", order: "desc", health: "all"}
-			read := func(start, end int64, points []int64, f modelLogFilters) modelLogAnalysisData {
+			read := func(t *testing.T, start, end int64, points []int64, f modelLogFilters) modelLogAnalysisData {
 				t.Helper()
 				data := modelLogAnalysisData{
 					Range:  TimeRange{Start: time.Unix(start, 0), End: time.Unix(end, 0)},
@@ -228,7 +228,7 @@ func TestModelLogRealDatabases(t *testing.T) {
 				}
 			})
 			t.Run("multiple_buckets_null_tokens_and_readonly", func(t *testing.T) {
-				data := read(100, 400, []int64{100, 200, 300}, filter)
+				data := read(t, 100, 400, []int64{100, 200, 300}, filter)
 				if data.Summary.TotalRequests != 5 || data.Summary.SuccessCount != 4 ||
 					data.Summary.FailureCount != 1 || data.Summary.KnownEmptyCount != 2 ||
 					data.Summary.EmptyUnknownCount != 1 || data.Summary.EmptyCount != nil ||
@@ -240,13 +240,13 @@ func TestModelLogRealDatabases(t *testing.T) {
 				}
 				if len(data.Rankings.Requests) != 3 || data.Rankings.Requests[0].UserID != 42 ||
 					data.Rankings.Requests[0].Count != 3 || data.Rankings.Requests[0].Quota != 60 ||
-					!reflect.DeepEqual(before, snapshot()) {
+					!reflect.DeepEqual(before, snapshot(t)) {
 					t.Fatalf("ranking or read-only contract changed: %+v", data.Rankings)
 				}
 			})
 			t.Run("empty_and_zero_bucket_ranges", func(t *testing.T) {
 				for _, points := range [][]int64{nil, {500}} {
-					data := read(500, 600, points, filter)
+					data := read(t, 500, 600, points, filter)
 					if data.Summary.TotalRequests != 0 || len(data.Models) != 0 || len(data.Rankings.Requests) != 0 {
 						t.Fatalf("empty source synthesized statistics: %+v", data)
 					}
@@ -255,15 +255,15 @@ func TestModelLogRealDatabases(t *testing.T) {
 			t.Run("literal_channel_health_and_pagination", func(t *testing.T) {
 				selected := filter
 				selected.model, selected.channelID = "_%!", 1
-				data := read(100, 400, []int64{100}, selected)
+				data := read(t, 100, 400, []int64{100}, selected)
 				if len(data.Models) != 1 || data.Models[0].ModelName != "literal_%!" || data.Summary.TotalRequests != 1 {
 					t.Fatalf("literal substring/channel filter changed: %+v", data)
 				}
 				selected = filter
 				selected.health, selected.pageSize = "critical", 1
-				first := read(100, 400, []int64{100}, selected)
+				first := read(t, 100, 400, []int64{100}, selected)
 				selected.page = 2
-				second := read(100, 400, []int64{100}, selected)
+				second := read(t, 100, 400, []int64{100}, selected)
 				if first.TotalModels != 2 || second.TotalModels != 2 || len(first.Models) != 1 ||
 					len(second.Models) != 1 || first.Models[0].ModelName == second.Models[0].ModelName ||
 					first.Summary.TotalRequests != second.Summary.TotalRequests {
@@ -271,8 +271,12 @@ func TestModelLogRealDatabases(t *testing.T) {
 				}
 			})
 			t.Run("missing_output_tokens_remains_unknown", func(t *testing.T) {
-				exec("ALTER TABLE logs DROP COLUMN completion_tokens")
-				data := read(100, 400, []int64{100}, filter)
+				exec(t, "ALTER TABLE logs DROP COLUMN completion_tokens")
+				// This case represents a different startup schema, not live DDL
+				// against a PostgreSQL connection with a cached SELECT * plan.
+				db.SetMaxIdleConns(0)
+				db.SetMaxIdleConns(5)
+				data := read(t, 100, 400, []int64{100}, filter)
 				if data.TokensPresent || data.Summary.EmptyCount != nil || data.Summary.EmptyRate != nil ||
 					data.Summary.KnownEmptyCount != 0 || data.Summary.EmptyUnknownCount != 4 ||
 					data.Summary.TotalRequests != 5 {
