@@ -203,9 +203,11 @@ func (s *dashboardService) riskNotificationReplayRecords(ctx context.Context, pr
 	records := []riskNotificationReplayRecord{}
 	for rows.Next() {
 		var record riskNotificationReplayRecord
-		if err := rows.Scan(&record.Key, &record.Payload, &record.UpdatedAt); err != nil {
+		var payload []byte
+		if err := rows.Scan(&record.Key, &payload, &record.UpdatedAt); err != nil {
 			return nil, errors.New("notification source record could not be decoded")
 		}
+		record.Payload = payload
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {

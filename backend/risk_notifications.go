@@ -235,7 +235,7 @@ func (s *dashboardService) riskNotificationRecords(ctx context.Context) ([]riskN
 				return nil, riskFailure(http.StatusServiceUnavailable, "通知记录暂时不可读。")
 			}
 			for rows.Next() {
-				var payload json.RawMessage
+				var payload []byte
 				if err := rows.Scan(&payload); err != nil {
 					_ = rows.Close()
 					return nil, riskFailure(http.StatusServiceUnavailable, "通知记录暂时不可读。")
