@@ -474,6 +474,12 @@ func (s *dashboardService) riskSaveUserReviewHTTP(c *gin.Context) {
 		riskHTTPError(c, err)
 		return
 	}
+	if record.Status == "false_positive" {
+		event := assessmentRiskNotification(assessment)
+		event.ID = "assessment-review:" + record.ID
+		event.OccurredAt = record.CreatedAt
+		s.notifyRiskEvent(c.Request.Context(), event)
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": record})
 }
 

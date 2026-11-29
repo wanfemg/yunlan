@@ -29,6 +29,7 @@ type dashboardService struct {
 	logReadFloor       atomic.Int64
 	dashboardCache     *DashboardCache
 	dashboardFloor     atomic.Int64
+	notifications      riskNotificationRuntime
 }
 
 func newDashboardService(config Config) (*dashboardService, error) {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -493,6 +494,9 @@ func (s *dashboardService) runIPMaintenanceScheduler(ctx context.Context) {
 			}
 			_ = n.persistMaintenanceLocked()
 			n.maintenance.mu.Unlock()
+			if !errors.Is(err, context.Canceled) {
+				s.notifyRiskIncident(ctx, "ip_maintenance", err == nil, strconv.FormatInt(n.clock().Unix(), 10), true)
+			}
 		case <-ticker.C:
 			state := n.maintenanceStatus()
 			if state.Settings.AutoUpdate && n.clock().Unix() >= state.NextUpdateAt && n.clock().Unix()-state.UpdatedAt >= 3600 {

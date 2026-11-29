@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
-  Activity, ArrowRight, Check, ChevronDown, ClipboardList, Eye, EyeOff, FileSearch, Globe,
+  Activity, ArrowRight, Bell, Check, ChevronDown, ClipboardList, Eye, EyeOff, FileSearch, Globe,
   History, Info, KeyRound, LoaderCircle, PencilLine, RefreshCw, RotateCcw, Rows3,
   Save, Search, Settings2, ShieldAlert, ShieldBan, ShieldCheck, Square, X,
 } from 'lucide-react'
@@ -21,6 +21,7 @@ import RiskIPMonitor from './RiskIPMonitor'
 import RiskRealtimeRanking from './RiskRealtimeRanking'
 import RiskUserCard from './RiskUserCard'
 import AccountMatrix from './AccountMatrix'
+import RiskNotificationsPanel from './RiskNotificationsPanel'
 import { useIPDetails } from './IPDetailsContext'
 import { defaultReviewRules, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
 import type { ManualRiskReview, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
@@ -191,7 +192,7 @@ type AuditRecord = {
 type RecordType = Assessment | ScanJob | RiskAction | AuditRecord
 type HistoryTab = 'assessments' | 'jobs' | 'actions' | 'audit'
 type ReviewTab = 'assessments' | 'jobs'
-type Tab = 'ranking' | 'matrix' | 'ip' | 'actions' | 'audit' | 'ai'
+type Tab = 'ranking' | 'matrix' | 'ip' | 'actions' | 'audit' | 'ai' | 'notifications'
 type HistoryPage<T> = { items: T[]; limit: number; offset: number; total: number; has_more: boolean; next_offset: number | null }
 type CandidatePage = HistoryPage<Assessment> & { window_start: number; as_of: number; rule_version: number; detection_revision?: number | string; truncated: boolean }
 type RecordDetail = { kind: HistoryTab; record: RecordType }
@@ -246,6 +247,7 @@ const workspaceTabs: { id: Tab; label: string; icon: typeof Activity }[] = [
   { id: 'actions', label: '封禁列表', icon: ShieldBan },
   { id: 'audit', label: '审计日志', icon: History },
   { id: 'ai', label: 'AI 审核', icon: ShieldAlert },
+  { id: 'notifications', label: '通知', icon: Bell },
 ]
 const historyLabels: Record<HistoryTab, string> = { assessments: '账号评估', jobs: '扫描批次', actions: '处置记录', audit: '审计日志' }
 const sourceLabels: Record<string, string> = { api_call: 'API 调用', login: '用户登录', login_registration: '历史登录关联' }
@@ -485,9 +487,9 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     // Existing links that target an account still open its analysis workspace.
     return /^[1-9][0-9]*$/.test(params.get('user_id') ?? '') ? 'ai' : 'ranking'
   })
-  const [reviewTab, setReviewTab] = useState<ReviewTab>('assessments')
+  const [reviewTab, setReviewTab] = useState<ReviewTab>(() => new URLSearchParams(window.location.search).get('review') === 'jobs' ? 'jobs' : 'assessments')
   const historyKind: HistoryTab = tab === 'ai' ? reviewTab : tab === 'audit' ? 'audit' : 'actions'
-  const [banView, setBanView] = useState<'current' | 'history'>('current')
+  const [banView, setBanView] = useState<'current' | 'history'>(() => new URLSearchParams(window.location.search).get('ban_view') === 'history' ? 'history' : 'current')
   const [banPage, setBanPage] = useState(1)
   const [bans, setBans] = useState<(HistoryPage<BannedUser> & { history_available: boolean; history_warning?: string }) | null>(null)
   const [bansLoading, setBansLoading] = useState(!UI_PREVIEW_ONLY)
@@ -688,7 +690,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   }, [tab, tokenVersion, revision, report])
 
   useEffect(() => {
-    if (UI_PREVIEW_ONLY || tab === 'ranking' || tab === 'matrix' || tab === 'ip' ||
+    if (UI_PREVIEW_ONLY || tab === 'ranking' || tab === 'matrix' || tab === 'ip' || tab === 'notifications' ||
       tab === 'actions' && banView === 'current') {
       setHistoryLoading(false)
       setHistoryError('')
@@ -1414,6 +1416,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
       <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
+      <TabsContent value="notifications" className="mt-0"><RiskNotificationsPanel tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
         <div className="rc-review-metrics" aria-label="AI 审核状态"><ReviewMetric label="服务状态" value={UI_PREVIEW_ONLY || !config ? '未读取' : config.enabled ? '定时运行中' : '定时已关闭'} icon={ShieldCheck} tone="neutral" /><ReviewMetric label="运行模式" value={reviewMode} icon={Activity} tone="green" /><ReviewMetric label="AI 模型" value={UI_PREVIEW_ONLY || !config ? '—' : config.ai.enabled ? config.ai.model || '未填写' : '未启用'} icon={Settings2} tone="blue" /><ReviewMetric label="可疑用户" value={candidateLoading ? '读取中' : candidateError ? '不可用' : count(candidates?.total)} icon={ShieldAlert} tone="red" /></div>
         <form onSubmit={submitConfig}>{renderAIConfigPanel()}</form>

@@ -605,7 +605,11 @@ func riskActionAudit(record riskAction, event string) map[string]any {
 
 func (store *riskControlStore) saveAction(ctx context.Context, record riskAction, event string) error {
 	audit := riskActionAudit(record, event)
-	return store.putMany(ctx, map[string]any{"action:" + record.ID: record, "audit:" + audit["id"].(string): audit})
+	if err := store.putMany(ctx, map[string]any{"action:" + record.ID: record, "audit:" + audit["id"].(string): audit}); err != nil {
+		return err
+	}
+	store.service.notifyRiskAction(ctx, record)
+	return nil
 }
 
 func (store *riskControlStore) activeBan(ctx context.Context, userID int64) (*riskAction, error) {
@@ -842,6 +846,7 @@ func (s *dashboardService) performRiskUserAction(ctx context.Context, userID int
 	if err := store.putMany(ctx, records); err != nil {
 		return nil, riskFailure(http.StatusServiceUnavailable, "upstream state changed but final audit persistence failed; inspect the prepared action")
 	}
+	s.notifyRiskAction(ctx, record)
 	return riskActionResult(record, false), nil
 }
 
@@ -1204,6 +1209,7 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	if found, err := store.get(ctx, "assessment:"+id, &existing); err != nil {
 		return riskAssessment{}, err
 	} else if found && existing.WindowStart >= s.logReadStart() {
+		s.notifyRiskAssessment(ctx, existing)
 		return existing, nil
 	}
 	if userID < 1 {
@@ -1262,6 +1268,7 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	if err := store.put(ctx, "assessment:"+id, assessment); err != nil {
 		return riskAssessment{}, err
 	}
+	s.notifyRiskAssessment(ctx, assessment)
 	return assessment, nil
 }
 
@@ -1322,7 +1329,7 @@ func (s *dashboardService) createRiskScan(ctx context.Context, config riskConfig
 	return job, nil
 }
 
-func (s *dashboardService) runRiskJob(ctx context.Context, id string) error {
+func (s *dashboardService) runRiskJob(ctx context.Context, id string) (resultErr error) {
 	store := s.riskModule()
 	owner := riskID("worker")
 	acquired, err := store.acquire(ctx, "scan", owner, 180)
@@ -1341,6 +1348,11 @@ func (s *dashboardService) runRiskJob(ctx context.Context, id string) error {
 	if !found || job.State == "complete" {
 		return nil
 	}
+	defer func() {
+		if resultErr != nil && !errors.Is(resultErr, context.Canceled) && !errors.Is(resultErr, context.DeadlineExceeded) {
+			s.notifyRiskIncident(ctx, "risk_scan", false, job.ID, false)
+		}
+	}()
 	job.State, job.UpdatedAt = "running", store.now().Unix()
 	if err := store.put(ctx, "job:"+id, job); err != nil {
 		return err
@@ -1414,7 +1426,14 @@ func (s *dashboardService) runRiskJob(ctx context.Context, id string) error {
 		}
 	}
 	job.State, job.UpdatedAt = "complete", store.now().Unix()
-	return store.put(ctx, "job:"+id, job)
+	if err := store.put(ctx, "job:"+id, job); err != nil {
+		return err
+	}
+	s.notifyRiskEvent(ctx, scanRiskNotification(job))
+	if len(job.Errors) == 0 {
+		s.notifyRiskIncident(ctx, "risk_scan", true, job.ID, false)
+	}
+	return nil
 }
 
 func (s *dashboardService) runRiskScheduler(ctx context.Context) {
@@ -1971,6 +1990,7 @@ func (s *dashboardService) riskReconcileHTTP(c *gin.Context) {
 		riskHTTPError(c, err)
 		return
 	}
+	s.notifyRiskAction(c.Request.Context(), record)
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
 		"action": record, "resolution": resolution, "upstream_write": false,
 	}})

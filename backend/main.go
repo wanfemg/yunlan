@@ -51,7 +51,7 @@ func run() error {
 		stopScheduler()
 		schedulers.Wait()
 	}()
-	schedulers.Add(4)
+	schedulers.Add(5)
 	go func() {
 		defer schedulers.Done()
 		service.runAutoGroupScheduler(schedulerCtx, router)
@@ -67,6 +67,10 @@ func run() error {
 	go func() {
 		defer schedulers.Done()
 		service.runIPMaintenanceScheduler(schedulerCtx)
+	}()
+	go func() {
+		defer schedulers.Done()
+		service.runRiskNotificationScheduler(schedulerCtx)
 	}()
 	go func() { errorsFromServer <- server.ListenAndServe() }()
 	log.Printf("site-admin listening on %s (mode=%s)", server.Addr, config.Mode)

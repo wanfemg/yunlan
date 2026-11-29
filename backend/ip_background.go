@@ -196,6 +196,13 @@ func (n *networkStore) runCallSync(ctx context.Context) {
 	}
 	n.background.mu.Unlock()
 	n.revision.Add(1)
+	if err == nil {
+		if complete, ok := result["complete"].(bool); ok && complete {
+			n.service.notifyRiskIncident(ctx, "log_sync", true, jobID, false)
+		}
+	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		n.service.notifyRiskIncident(ctx, "log_sync", false, jobID, false)
+	}
 }
 
 func (s *dashboardService) runNetworkScheduler(ctx context.Context) {

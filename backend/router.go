@@ -80,6 +80,7 @@ func newRouter(config Config, service *dashboardService) *gin.Engine {
 	registerUserManagementRoutes(router, service, config.AdminToken)
 	registerIPAnalysisRoutes(router, service, config.AdminToken)
 	registerRiskControlRoutes(router, service, config.AdminToken)
+	registerRiskNotificationRoutes(router, service, config.AdminToken)
 	registerCheckinRoutes(router, service, config.AdminToken)
 	registerSystemConnectionRoutes(router, service, config.AdminToken)
 	registerFinanceRoutes(router, config.FinanceUpstream, config.FinanceProxySecret, config)

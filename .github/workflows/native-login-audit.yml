@@ -47,13 +47,13 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - name: Verify native audit imports and source immutability
+      - name: Verify native audit, risk notifications and source immutability
         working-directory: backend
         env:
           NATIVE_AUDIT_POSTGRES_DSN: postgres://siteadmin:fixture-password@127.0.0.1:5432/native_audit_test?sslmode=disable
           NATIVE_AUDIT_MYSQL_DSN: root:fixture-root-password@tcp(127.0.0.1:3306)/native_audit_test?parseTime=true
         run: |
-          go test -count=1 -run '^Test(NativeLoginAudit|LogReadStart|AccountMatrix|ModelLog)' ./...
+          go test -count=1 -run '^Test(NativeLoginAudit|LogReadStart|AccountMatrix|ModelLog|RiskNotification|RiskDingTalk)' ./...
           go vet ./...
       - name: Verify locked settings through a running backend
         working-directory: backend
