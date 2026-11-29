@@ -260,13 +260,17 @@ func TestRiskLinkageAssessmentReviewAndFreshLowWithdrawQueuedAlerts(t *testing.T
 		t.Fatalf("owner review did not persist on its assessment: %+v", saved.Items)
 	}
 	h.now++
-	h.assess("high")
+	sameEvidence := h.assess("high")
+	if sameEvidence.Review == nil || sameEvidence.Review.Status != "false_positive" ||
+		sameEvidence.Review.AssessmentID != high.ID {
+		t.Fatalf("same-evidence assessment dropped its existing manual review: %+v", sameEvidence.Review)
+	}
 	h.now += 120
 	h.assess("low")
 	h.now += 46
 	h.noDispatch()
 	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/notifications/history", nil, http.StatusOK), &history)
-	if len(history.Items) != 2 || history.Items[0].State != "skipped" || history.Items[1].State != "skipped" {
+	if len(history.Items) != 1 || history.Items[0].State != "skipped" {
 		t.Fatalf("review exclusion or latest low left old risk deliverable: %+v", history.Items)
 	}
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, KeyRound, LoaderCircle, Search, UsersRound } from 'lucide-react'
+import { ChevronLeft, ChevronRight, KeyRound, LoaderCircle, Search, ShieldAlert, UsersRound } from 'lucide-react'
 import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { useIPDetails } from './IPDetailsContext'
 import { Notice } from './ModuleUI'
@@ -38,6 +38,14 @@ type Matrix = {
   }
   login_audit: { state: string; complete: boolean; last_sync: number; message: string }
 }
+export type MatrixReviewSelection = {
+  group_id: string
+  user_ids: number[]
+  window_start: number
+  window_end: number
+  total_users: number
+  truncated: boolean
+}
 const relationshipLabels: Record<string, string> = {
   shared_login_ip: '共享登录 IP', shared_call_ip: '共享调用 IP',
   shared_token: '共享调用令牌', shared_verified_browser_id: '历史 BrowserID',
@@ -60,8 +68,9 @@ function MatrixValues({ values, label, render }: {
   </div>
 }
 
-export default function AccountMatrix({ tokenVersion, revision, onUnauthorized }: {
+export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, actionsDisabled = false }: {
   tokenVersion: number; revision: number; onUnauthorized: () => void
+  onReviewGroup?: (selection: MatrixReviewSelection) => void; actionsDisabled?: boolean
 }) {
   const { openIP, openUser, openToken } = useIPDetails()
   const [period, setPeriod] = useState('7d')
@@ -163,7 +172,13 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized }
             <span className="mt-1 block text-xs text-muted-foreground">{numbers.format(item.total_events)} 条去重证据事件 · 最近 {time(item.last_seen)}</span>
           </button>)}</nav>
           {group && <div className="min-w-0 space-y-4">
-            <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold">{group.total_users} 个关联账号</h3><Badge variant="outline">{confidenceLabels[group.strength]}</Badge><Badge variant="secondary">人工复核</Badge><span className="ml-auto text-xs text-muted-foreground">登录 {group.login_events} · 调用 {group.call_events}</span></div>
+            <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold">{group.total_users} 个关联账号</h3><Badge variant="outline">{confidenceLabels[group.strength]}</Badge><Badge variant="secondary">人工复核</Badge><span className="ml-auto text-xs text-muted-foreground">登录 {group.login_events} · 调用 {group.call_events}</span>
+              {onReviewGroup && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled || UI_PREVIEW_ONLY || group.truncated || group.members.length !== group.total_users} title={group.truncated || group.members.length !== group.total_users ? '成员列表不完整，未提交局部组复核' : '复核当前组成员及当前固定窗口'} onClick={() => onReviewGroup({
+                group_id: group.id, user_ids: group.members.map(member => member.user.id),
+                window_start: matrix.window_start, window_end: matrix.window_end,
+                total_users: group.total_users, truncated: group.truncated,
+              })}><ShieldAlert className="mr-2 h-4 w-4" />复核当前组</Button>}
+            </div>
             <p className="text-xs leading-5 text-muted-foreground">{time(group.first_seen)} 至 {time(group.last_seen)} · {group.total_events} 条证据事件，同一事件跨证据去重。</p>
             <div className="divide-y border-y">{group.evidence.map(item => <div key={`${item.type}:${item.key}`} className="space-y-2 py-3">
               <div className="flex flex-wrap items-center gap-2 text-xs"><strong>{relationshipLabels[item.type]}</strong><span className="text-muted-foreground">{item.source === 'login' ? '成功登录' : 'API 调用'}</span>{evidenceLink(item)}<span className="ml-auto text-muted-foreground">{item.users} 个账号 · {item.events} 条事件</span></div>

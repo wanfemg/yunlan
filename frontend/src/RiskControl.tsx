@@ -21,11 +21,13 @@ import RiskIPMonitor from './RiskIPMonitor'
 import RiskRealtimeRanking from './RiskRealtimeRanking'
 import RiskUserCard from './RiskUserCard'
 import AccountMatrix from './AccountMatrix'
+import type { MatrixReviewSelection } from './AccountMatrix'
 import RiskNotificationsPanel from './RiskNotificationsPanel'
 import { useIPDetails } from './IPDetailsContext'
 import { defaultReviewRules, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
 import type { ManualRiskReview, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
 import './risk-control.css'
+import './risk-ai-scan.css'
 
 type AIConfig = {
   enabled: boolean
@@ -34,7 +36,27 @@ type AIConfig = {
   api_key_configured?: boolean
   model: string
   timeout_seconds: number
+  concurrency: number
+  requests_per_minute: number
+  cache_ttl_seconds: number
+  batch_size: number
+  max_input_bytes: number
+  max_output_tokens: number
+  retry_limit: number
 }
+const defaultAIExecution = {
+  concurrency: 3, requests_per_minute: 60, cache_ttl_seconds: 3600, batch_size: 5,
+  max_input_bytes: 24000, max_output_tokens: 2000, retry_limit: 1,
+}
+const aiExecutionFields = [
+  { key: 'concurrency', label: 'AI 并发数', min: 1, max: 8 },
+  { key: 'requests_per_minute', label: '每分钟请求上限', min: 1, max: 600 },
+  { key: 'cache_ttl_seconds', label: '缓存有效期（秒）', min: 60, max: 86400 },
+  { key: 'batch_size', label: '每请求最多审核项', min: 1, max: 5 },
+  { key: 'max_input_bytes', label: '输入预算（字节）', min: 4000, max: 96000 },
+  { key: 'max_output_tokens', label: '输出 Token 上限', min: 400, max: 8000 },
+  { key: 'retry_limit', label: '失败重试上限', min: 0, max: 2 },
+] as const
 type RiskConfig = {
   version: number
   enabled: boolean
@@ -133,7 +155,26 @@ type ScanJob = {
   created_at: number
   updated_at: number
   window_end: number
+  window_start?: number
+  mode?: ScanMode
+  phase?: string
+  rules_checked?: number
+  rule_hits?: number
+  accounts_excluded?: number
+  ai_queued?: number
+  ai_running?: number
+  ai_completed?: number
+  ai_failed?: number
+  ai_cached?: number
+  ai_skipped?: number
+  ai_requests?: number
+  ai_accounts?: number
+  elapsed_ms?: number
+  eta_seconds?: number | null
+  input_tokens?: number | null
+  output_tokens?: number | null
 }
+type ScanMode = 'incremental' | 'rules' | 'deep' | 'matrix'
 type UserSnapshot = { id: number; username?: string; status: number; role: number; auth_version: number; auth_version_known: boolean }
 type RemarkSync = { state: 'pending' | 'synced' | 'failed'; before: string; after: string; error?: string; synced_at?: number }
 type UserRemark = { user_id: number; remark: string; remark_supported: boolean; limit: number }
@@ -259,12 +300,25 @@ const stateLabels: Record<string, string> = {
   noop: '状态未变更', failed: '失败', uncertain: '待核对', conflict: '状态冲突',
   confirmed: '已核实', false_positive: '误报', watching: '待观察',
   completed: '已完成', needs_review: '待人工核对',
+  cancelling: '正在取消', cancelled: '已取消', stale: '已失效',
+}
+const scanModeLabels: Record<ScanMode, string> = {
+  incremental: '增量巡检', rules: '全范围规则检查', deep: '指定账号深度复核', matrix: '矩阵选组复核',
+}
+const scanPhaseLabels: Record<string, string> = {
+  pending: '等待执行', preparing: '准备证据', syncing: '同步日志', sync: '同步日志',
+  rules: '规则检查', ai: 'AI 复核', actions: '核对处置', complete: '已结束',
+  failed: '执行失败', cancelling: '正在取消', cancelled: '已取消', stale: '已失效',
 }
 const aiLabels: Record<string, string> = {
   disabled: '未启用', unconfigured: '未配置', not_requested: '未调用',
   complete: '已完成', assessed: '已完成', ok: '已完成', success: '已完成', unknown: '待确认',
   failed: '评估失败', error: '评估失败', unavailable: '暂不可用',
   invalid: '响应格式无效',
+  skipped: '未进入 AI 复核', cached: '复用未过期意见', pending: '等待 AI 复核',
+  queued: '等待 AI 复核', running: 'AI 复核中', cancelled: '复核已取消',
+  protected: '保护账号，未进入 AI 复核', rules_only: '仅规则检查',
+  budget_exceeded: '输入超出预算，复核未完成',
 }
 const eventLabels: Record<string, string> = {
   action_prepared: '处置准备', action_executing: '处置开始', action_verified: '处置验证',
@@ -306,13 +360,39 @@ function stateTone(state?: string) {
   if (state === 'verified' || state === 'released' || state === 'complete' || state === 'completed') return 'green'
   if (state === 'failed' || state === 'conflict') return 'red'
   if (state === 'running' || state === 'executing') return 'blue'
-  if (state === 'uncertain' || state === 'pending' || state === 'prepared' || state === 'needs_review') return 'amber'
+  if (state === 'uncertain' || state === 'pending' || state === 'prepared' || state === 'needs_review' || state === 'cancelling' || state === 'stale') return 'amber'
   return 'neutral'
 }
 function StateBadge({ state }: { state?: string }) {
   const tone = stateTone(state)
   return <Badge variant={tone === 'green' ? 'success' : tone === 'red' ? 'destructive' : tone === 'amber' ? 'warning' : 'secondary'}
     className={tone === 'blue' ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300' : undefined}>{state ? stateLabels[state] ?? state : '—'}</Badge>
+}
+function ScanProgress({ job }: { job: ScanJob }) {
+  const metrics: [string, number | null | undefined][] = [
+    ['入选账号', job.user_ids?.length], ['规则已检查', job.rules_checked],
+    ['规则命中', job.rule_hits], ['来源账号不可用', job.accounts_excluded],
+    ['未进入 AI 复核', job.ai_skipped],
+    ['AI 等待项', job.ai_queued], ['AI 进行项', job.ai_running],
+    ['AI 完成项', job.ai_completed], ['AI 失败项', job.ai_failed],
+    ['证据未变复用项', job.ai_cached], ['实际请求次数', job.ai_requests],
+    ['AI 已覆盖账号', job.ai_accounts], ['已确认处置', job.banned],
+  ]
+  return <div className="rc-scan-progress">
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <strong className="font-medium">{job.mode ? scanModeLabels[job.mode] : '历史扫描'}</strong>
+      <Badge variant="outline">{job.phase ? scanPhaseLabels[job.phase] ?? job.phase : '阶段未记录'}</Badge>
+      <StateBadge state={job.state} />
+      <span className="text-xs text-muted-foreground">{job.mode === 'rules' || job.config?.dry_run ? '只读评估' : '按已保存策略核对处置'}</span>
+    </div>
+    <dl className="rc-scan-metrics">{metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{count(value)}</dd></div>)}</dl>
+    <div className="rc-scan-timing">
+      <span>已用时 <strong>{job.elapsed_ms == null ? '未知' : `${(job.elapsed_ms / 1000).toFixed(1)} 秒`}</strong></span>
+      <span>预计剩余 <strong>{job.eta_seconds == null ? '未知' : `${Math.ceil(job.eta_seconds)} 秒`}</strong></span>
+      <span>输入 / 输出 Token <strong>{job.input_tokens == null ? '未知' : count(job.input_tokens)} / {job.output_tokens == null ? '未知' : count(job.output_tokens)}</strong></span>
+      <span>费用 <strong>未知</strong></span>
+    </div>
+  </div>
 }
 function RemarkStatus({ sync }: { sync?: RemarkSync }) {
   if (!sync) return null
@@ -338,6 +418,8 @@ function ReviewEmpty({ icon: Icon, title, description }: { icon: typeof Activity
   return <div className="rc-review-empty"><Icon aria-hidden="true" /><strong>{title}</strong><p>{description}</p></div>
 }
 function dataNote(note: string) {
+  if (note.includes('no longer exists or is not visible')) return '来源账号不存在或当前账号目录不可见，已排除自动扫描；未作安全结论。'
+  if (note.includes('AI did not return a usable review')) return 'AI 未返回有效复核意见，本次自动处置已阻止。'
   if (note.includes('Historical call coverage')) return '调用历史覆盖未确认，自动处置已抑制。'
   if (note.includes('baseline') || note.includes('Baseline')) return '历史基线不足，本次结果仅供复核。'
   if (note.includes('unverified') || note.includes('Unverified')) return '尝试账号关联未经认证，仅作为复核线索。'
@@ -357,7 +439,19 @@ function isAborted(cause: unknown) {
   return cause instanceof DOMException && cause.name === 'AbortError'
 }
 function cloneConfig(config: RiskConfig): RiskConfig {
-  return { ...config, whitelist: [...config.whitelist], review_rules: { ...defaultReviewRules, ...config.review_rules }, ai: { ...config.ai, api_key: '' } }
+  return { ...config, whitelist: [...config.whitelist], review_rules: { ...defaultReviewRules, ...config.review_rules }, ai: { ...normalizeAIConfig(config.ai), api_key: '' } }
+}
+function normalizeAIConfig(ai: AIConfig): AIConfig {
+  return {
+    ...ai,
+    concurrency: ai.concurrency || defaultAIExecution.concurrency,
+    requests_per_minute: ai.requests_per_minute || defaultAIExecution.requests_per_minute,
+    cache_ttl_seconds: ai.cache_ttl_seconds || defaultAIExecution.cache_ttl_seconds,
+    batch_size: ai.batch_size || defaultAIExecution.batch_size,
+    max_input_bytes: ai.max_input_bytes || defaultAIExecution.max_input_bytes,
+    max_output_tokens: ai.max_output_tokens || defaultAIExecution.max_output_tokens,
+    retry_limit: ai.retry_limit ?? defaultAIExecution.retry_limit,
+  }
 }
 function previewConfigDraft(): RiskConfig {
   return {
@@ -366,10 +460,11 @@ function previewConfigDraft(): RiskConfig {
     max_requests_per_minute: 600, concurrent_token_ips: 3, min_burst_ratio: 3,
     login_failures_threshold: 10, whitelist: [],
     review_rules: { ...defaultReviewRules },
-    ai: { enabled: false, base_url: '', model: '', timeout_seconds: 20, api_key: '' },
+    ai: { enabled: false, base_url: '', model: '', timeout_seconds: 20, api_key: '', ...defaultAIExecution },
   }
 }
 function payloadConfig(config: RiskConfig, whitelist: string): RiskConfig {
+  const ai = normalizeAIConfig(config.ai)
   return {
     version: config.version, enabled: config.enabled, auto_execute: config.auto_execute, dry_run: config.dry_run,
     scan_interval_seconds: config.scan_interval_seconds, window_seconds: config.window_seconds,
@@ -380,6 +475,9 @@ function payloadConfig(config: RiskConfig, whitelist: string): RiskConfig {
     ai: {
       enabled: config.ai.enabled, base_url: config.ai.base_url.trim(), api_key: config.ai.api_key?.trim() || '',
       model: config.ai.model.trim(), timeout_seconds: config.ai.timeout_seconds,
+      concurrency: ai.concurrency, requests_per_minute: ai.requests_per_minute,
+      cache_ttl_seconds: ai.cache_ttl_seconds, batch_size: ai.batch_size,
+      max_input_bytes: ai.max_input_bytes, max_output_tokens: ai.max_output_tokens, retry_limit: ai.retry_limit,
     },
   }
 }
@@ -539,7 +637,8 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   const [dialogError, setDialogError] = useState('')
   const [scanOpen, setScanOpen] = useState(false)
   const [scanIDs, setScanIDs] = useState('')
-  const [scanScope, setScanScope] = useState<'active' | 'selected'>('active')
+  const [scanMode, setScanMode] = useState<ScanMode>('incremental')
+  const [matrixReview, setMatrixReview] = useState<MatrixReviewSelection | null>(null)
   const [scanDryRun, setScanDryRun] = useState(true)
   const [trackedJob, setTrackedJob] = useState<ScanJob | null>(null)
   const [tracking, setTracking] = useState(false)
@@ -595,6 +694,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     setBans(null)
     setNote('')
     setScanOpen(false)
+    setMatrixReview(null)
     setLogicOpen(false)
     setFocusWhitelist(false)
     setShowApiKey(false)
@@ -795,10 +895,14 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           return
         }
         setTrackedJob(current)
-        if (current.state === 'complete' || current.state === 'failed') {
+        setLatestJob(previous => previous?.id === current.id ? current : previous)
+        setDetail(previous => previous?.kind === 'jobs' && previous.record.id === current.id ? { kind: 'jobs', record: current } : previous)
+        if (['complete', 'failed', 'cancelled', 'stale'].includes(current.state)) {
           setTracking(false)
           setRevision(value => value + 1)
-          setMessage(current.state === 'complete' ? '扫描任务已完成，记录已更新。' : '扫描任务失败，请查看任务详情。')
+          setMessage(current.state === 'complete' ? '扫描任务已完成，记录已更新。'
+            : current.state === 'cancelled' ? '后台任务已取消，已完成结果已保留。'
+              : current.state === 'stale' ? '任务已失效，旧结果不再用于处置。' : '扫描任务失败，请查看任务详情。')
         } else {
           timer = setTimeout(poll, 3000)
         }
@@ -1018,25 +1122,63 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (UI_PREVIEW_ONLY) return
     let ids: number[]
     try {
-      ids = scanScope === 'active' ? [] : parseIDs(scanIDs)
-      if (scanScope === 'selected' && ids.length === 0) throw new Error('填写至少一个账号 ID 后开始扫描。')
+      ids = scanMode === 'matrix' ? matrixReview?.user_ids ?? [] : scanMode === 'deep' ? parseIDs(scanIDs) : []
+      if ((scanMode === 'deep' || scanMode === 'matrix') && ids.length === 0) throw new Error('填写至少一个账号 ID 后开始扫描。')
+      if (scanMode === 'matrix' && (!matrixReview || matrixReview.truncated || ids.length !== matrixReview.total_users)) {
+        throw new Error('关联组成员未完整读取，未创建复核任务。')
+      }
     } catch (cause) {
       setDialogError(report(cause))
       return
     }
     await run('scan', async signal => {
       const job = await requestJSON<ScanJob>('/api/risk/scan', {
-        method: 'POST', body: JSON.stringify({ user_ids: ids, dry_run: scanDryRun }),
+        method: 'POST', body: JSON.stringify({
+          mode: scanMode, user_ids: ids, dry_run: scanMode === 'rules' || scanDryRun,
+          ...(scanMode === 'matrix' && matrixReview ? {
+            window_start: matrixReview.window_start, window_end: matrixReview.window_end, group_id: matrixReview.group_id,
+          } : {}),
+        }),
       }, signal)
       if (signal.aborted) return
       setTrackedJob(job)
       setLatestJob(job)
-      setTracking(true)
+      setTracking(['pending', 'running', 'cancelling'].includes(job.state))
       setScanOpen(false)
       chooseReview('jobs')
       setRevision(value => value + 1)
       setMessage('扫描任务已创建，正在等待后台执行。')
     }, true)
+  }
+
+  async function cancelScan(job: ScanJob) {
+    await run('cancel-scan', async signal => {
+      const updated = await requestJSON<ScanJob>(`/api/risk/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }, signal)
+      if (signal.aborted) return
+      if (updated.id !== job.id) throw new Error('取消返回了其他任务，未确认本次取消结果。')
+      setTrackedJob(updated)
+      setLatestJob(current => current?.id === updated.id ? updated : current)
+      setDetail(current => current?.kind === 'jobs' && current.record.id === updated.id ? { kind: 'jobs', record: updated } : current)
+      setTracking(['pending', 'running', 'cancelling'].includes(updated.state))
+      setRevision(value => value + 1)
+      setMessage(updated.state === 'cancelled' ? '后台任务已取消，已完成结果已保留。'
+        : ['complete', 'failed', 'stale'].includes(updated.state) ? '任务已结束，无需继续取消。'
+          : '取消请求已记录，等待后台停止。')
+    })
+  }
+
+  async function retryScan(job: ScanJob) {
+    await run('retry-scan', async signal => {
+      const updated = await requestJSON<ScanJob>(`/api/risk/jobs/${encodeURIComponent(job.id)}/retry`, { method: 'POST' }, signal)
+      if (signal.aborted) return
+      if (updated.id !== job.id) throw new Error('重试返回了其他任务，未确认失败项重试结果。')
+      setTrackedJob(updated)
+      setLatestJob(current => current?.id === updated.id ? updated : current)
+      setDetail(current => current?.kind === 'jobs' && current.record.id === updated.id ? { kind: 'jobs', record: updated } : current)
+      setTracking(['pending', 'running', 'cancelling'].includes(updated.state))
+      setRevision(value => value + 1)
+      setMessage('失败项重试已提交，已完成和已复用的结果保持不变。')
+    })
   }
 
   async function saveConfig(next: RiskConfig) {
@@ -1160,12 +1302,24 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     model.id.toLocaleLowerCase().includes(modelNeedle) || model.owned_by?.toLocaleLowerCase().includes(modelNeedle)) ?? []
   const canRelease = (record: RiskAction) => record.action === 'ban' && record.state === 'verified' && record.owns_transition && !record.released_by
   const canReconcile = (record: RiskAction) => ['prepared', 'executing', 'failed', 'uncertain', 'conflict'].includes(record.state)
-  const openScan = () => {
+  const openScan = (mode: ScanMode = 'incremental', selection: MatrixReviewSelection | null = null) => {
     setDialogError('')
     setScanIDs('')
-    setScanScope('active')
+    setScanMode(mode)
+    setMatrixReview(selection)
     setScanDryRun(true)
     setScanOpen(true)
+  }
+
+  function renderJobCommands(job: ScanJob) {
+    return <div className="rc-scan-controls">
+      {['pending', 'running', 'cancelling'].includes(job.state) && <Button type="button" size="sm" variant="outline"
+        title="停止后台任务，保留已完成结果" aria-label="取消后台任务" disabled={mutationBlocked || job.state === 'cancelling'}
+        onClick={() => void cancelScan(job)}>{busy === 'cancel-scan' || job.state === 'cancelling' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Square className="mr-2 h-4 w-4" />}{job.state === 'cancelling' ? '正在取消' : '取消后台任务'}</Button>}
+      {job.state === 'failed' && ((job.ai_failed ?? 0) > 0 || job.errors?.length > 0) && <Button type="button" size="sm" variant="outline"
+        title="仅重试失败审核项，保留已完成和已复用结果" aria-label="仅重试失败项" disabled={mutationBlocked}
+        onClick={() => void retryScan(job)}>{busy === 'retry-scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <RotateCcw className="mr-2 h-4 w-4" />}仅重试失败项</Button>}
+    </div>
   }
 
   function renderHistoryRow(record: RecordType, index: number) {
@@ -1183,13 +1337,13 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (historyKind === 'jobs') {
       const item = record as ScanJob
       return <TableRow key={item.id}>
-        <TableCell><code className="text-xs" title={item.id}>{briefID(item.id)}</code><small>{item.config?.dry_run ? '试运行' : '正式扫描'}</small></TableCell>
-        <TableCell><StateBadge state={item.state} /></TableCell>
-        <TableCell><span>{count(item.scanned)} / {count(item.user_ids?.length ?? 0)}</span><small>已评估 {count(item.assessed)}</small></TableCell>
+        <TableCell><code className="text-xs" title={item.id}>{briefID(item.id)}</code><small>{item.mode ? scanModeLabels[item.mode] : '历史扫描'} · {item.mode === 'rules' || item.config?.dry_run ? '只读评估' : '正式扫描'}</small></TableCell>
+        <TableCell><StateBadge state={item.state} /><small>{item.phase ? scanPhaseLabels[item.phase] ?? item.phase : '阶段未记录'}</small></TableCell>
+        <TableCell><span>规则 {count(item.rules_checked)} / {count(item.user_ids?.length ?? 0)} · 命中 {count(item.rule_hits)}</span><small>AI 完成 {count(item.ai_completed)} · 失败 {count(item.ai_failed)} · 复用 {count(item.ai_cached)}</small><small>实际请求 {count(item.ai_requests)} · 覆盖账号 {count(item.ai_accounts)}</small></TableCell>
         <TableCell><span>{count(item.banned)} 个账号</span><small>{item.errors?.length ? `${item.errors.length} 项待检查` : '无已记录错误'}</small></TableCell>
         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{time(item.created_at)}</TableCell>
         <TableCell><div className="flex items-center gap-2"><Button variant="outline" size="sm" type="button" onClick={() => setDetail({ kind: 'jobs', record: item })}><Eye className="mr-2 h-3.5 w-3.5" />详情</Button>
-          {['pending', 'running'].includes(item.state) && <Button variant="outline" size="sm" type="button" disabled={UI_PREVIEW_ONLY} onClick={() => { setTrackedJob(item); setTracking(true) }}><Activity className="mr-2 h-3.5 w-3.5" />跟踪</Button>}</div></TableCell>
+          {['pending', 'running', 'cancelling'].includes(item.state) && <Button variant="outline" size="sm" type="button" disabled={UI_PREVIEW_ONLY} onClick={() => { setTrackedJob(item); setTracking(true) }}><Activity className="mr-2 h-3.5 w-3.5" />跟踪</Button>}{renderJobCommands(item)}</div></TableCell>
       </TableRow>
     }
     if (historyKind === 'actions') {
@@ -1232,6 +1386,8 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           <div><dt>扫描进度</dt><dd>{item.scanned} / {item.user_ids.length}</dd></div><div><dt>完成评估</dt><dd>{item.assessed}</dd></div>
           <div><dt>已确认封禁</dt><dd>{item.banned}</dd></div><div><dt>规则版本</dt><dd>v{item.config.version}</dd></div>
         </dl>
+        <ScanProgress job={item} />
+        {renderJobCommands(item)}
         {item.errors?.length ? <Notice kind="warning"><ul className="rc-data-notes">{item.errors.map((value, index) => <li key={index}>{value}</li>)}</ul></Notice> : <p className="rc-muted">没有已记录的任务错误。</p>}
         <h4 className="mb-3 mt-5 text-sm font-semibold">扫描账号</h4><ScrollRegion label="本次扫描的账号" size="sm"><div className="rc-id-list">{item.user_ids.length ? item.user_ids.map(id => <UserIdentityButton userId={id} key={id} compact onClick={() => viewUser(id)} />) : <span className="rc-muted">窗口内没有可归属的账号。</span>}</div></ScrollRegion>
       </div>
@@ -1327,6 +1483,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
             <div className="rc-field"><label htmlFor="risk-ai-schedule">定时扫描</label><Select id="risk-ai-schedule" aria-label="定时扫描" value={draft.enabled ? draft.scan_interval_seconds : 0} disabled={uiBusy} onChange={event => { const seconds = Number(event.target.value); editConfig({ ...draft, enabled: seconds > 0, scan_interval_seconds: seconds || draft.scan_interval_seconds }) }}>{scanSchedules.map(item => <option key={item.seconds} value={item.seconds}>{item.label}</option>)}{!scanSchedules.some(item => item.seconds === draft.scan_interval_seconds) && <option value={draft.scan_interval_seconds}>每 {draft.scan_interval_seconds} 秒（当前）</option>}</Select></div>
           </div>
         </div>
+        <section className="space-y-4 border-t pt-5"><h3 className="text-sm font-semibold">AI 执行限制</h3><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{aiExecutionFields.map(field => <label className="rc-field" key={field.key}><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={1} required disabled={uiBusy} value={draft.ai[field.key]} onChange={event => editConfig({ ...draft, ai: { ...draft.ai, [field.key]: Number(event.target.value) } })} /></label>)}</div></section>
         <section className="space-y-4 border-t pt-5"><h3 className="text-sm font-semibold">检测阈值与处置策略</h3><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{ruleFields.map(field => <label className="rc-field" key={field.key}><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={field.step} required disabled={uiBusy} value={draft[field.key] || ''} onChange={event => editConfig({ ...draft, [field.key]: Number(event.target.value) })} /></label>)}</div>
           <label className="rc-checkbox rounded-lg border bg-muted/20 p-3"><input type="checkbox" checked={draft.auto_execute} disabled={uiBusy} onChange={event => editConfig({ ...draft, auto_execute: event.target.checked })} /><span><strong className="block font-semibold text-foreground">允许规则自动封禁</strong><span className="mt-1 block text-xs">完整历史、调用基线和组合规则同时满足时，正式扫描才执行。</span></span></label>
           <label className="rc-field"><span>账号白名单</span><textarea ref={whitelistField} className="rc-textarea" rows={2} disabled={uiBusy} placeholder="填写账号 ID，以逗号或换行分隔" value={whitelistDraft} onChange={event => { setWhitelistDraft(event.target.value); editConfig(draft) }} /></label>
@@ -1438,12 +1595,12 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     <Tabs value={tab} onValueChange={value => chooseTab(value as Tab)} className="min-w-0 space-y-6">
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
-      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
+      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} onReviewGroup={selection => openScan('matrix', selection)} /></TabsContent>
       <TabsContent value="notifications" className="mt-0"><RiskNotificationsPanel tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
         <div className="rc-review-metrics" aria-label="AI 审核状态"><ReviewMetric label="服务状态" value={UI_PREVIEW_ONLY || !config ? '未读取' : config.enabled ? '定时运行中' : '定时已关闭'} icon={ShieldCheck} tone="neutral" /><ReviewMetric label="运行模式" value={reviewMode} icon={Activity} tone="green" /><ReviewMetric label="AI 模型" value={UI_PREVIEW_ONLY || !config ? '—' : config.ai.enabled ? config.ai.model || '未填写' : '未启用'} icon={Settings2} tone="blue" /><ReviewMetric label="可疑用户" value={candidateLoading ? '读取中' : candidateError ? '不可用' : count(candidates?.total)} icon={ShieldAlert} tone="red" /></div>
         <form onSubmit={submitConfig}>{renderAIConfigPanel()}</form>
-        <div className="rc-ai-status rounded-lg border border-blue-100 bg-blue-50/80 p-4 dark:border-blue-900 dark:bg-blue-950/20"><div className="flex min-w-0 items-start gap-3"><div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300"><ShieldCheck className="h-4 w-4" /></div><div className="min-w-0 text-sm"><div className="flex flex-wrap items-center gap-2 font-semibold">当前状态<Badge variant={config?.dry_run ? 'warning' : 'outline'}>{reviewMode}</Badge><Badge variant="outline">{config?.ai.enabled ? 'AI 辅助审核' : '规则审核'}</Badge></div><p className="mt-1 text-xs leading-relaxed text-muted-foreground">上次扫描：{time(latestJob?.created_at)} · {config?.enabled ? `每 ${config.scan_interval_seconds} 秒自动执行${nextScanAt ? ` · 上次计划对应下次时间 ${time(nextScanAt)}` : ''}` : '定时扫描已关闭，可手动扫描'}</p></div></div><div className="rc-ai-status-actions flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" type="button" onClick={() => { setConfigExpanded(true); setFocusWhitelist(true) }}><ShieldCheck className="mr-2 h-4 w-4" />白名单（{config ? config.whitelist.length : '—'}）</Button><Button variant="outline" size="sm" type="button" disabled={mutationBlocked || candidateLoading} onClick={() => setRevision(value => value + 1)}><RefreshCw className={`mr-2 h-4 w-4 ${candidateLoading ? 'animate-spin' : ''}`} />刷新列表</Button><Button size="sm" type="button" disabled={uiBusy || !UI_PREVIEW_ONLY && !config} onClick={openScan}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}{config?.ai.enabled ? '执行 AI 扫描' : '执行规则扫描'}</Button></div></div>
+        <div className="rc-ai-status rounded-lg border border-blue-100 bg-blue-50/80 p-4 dark:border-blue-900 dark:bg-blue-950/20"><div className="flex min-w-0 items-start gap-3"><div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300"><ShieldCheck className="h-4 w-4" /></div><div className="min-w-0 text-sm"><div className="flex flex-wrap items-center gap-2 font-semibold">当前状态<Badge variant={config?.dry_run ? 'warning' : 'outline'}>{reviewMode}</Badge><Badge variant="outline">{config?.ai.enabled ? 'AI 辅助审核' : '规则审核'}</Badge></div><p className="mt-1 text-xs leading-relaxed text-muted-foreground">上次扫描：{time(latestJob?.created_at)} · {config?.enabled ? `每 ${config.scan_interval_seconds} 秒自动执行${nextScanAt ? ` · 上次计划对应下次时间 ${time(nextScanAt)}` : ''}` : '定时扫描已关闭，可手动扫描'}</p></div></div><div className="rc-ai-status-actions flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" type="button" title="编辑账号白名单" onClick={() => { setConfigExpanded(true); setFocusWhitelist(true) }}><ShieldCheck className="mr-2 h-4 w-4" />白名单（{config ? config.whitelist.length : '—'}）</Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="刷新可疑用户列表" aria-label="刷新可疑用户列表" disabled={mutationBlocked || candidateLoading} onClick={() => setRevision(value => value + 1)}><RefreshCw className={`h-4 w-4 ${candidateLoading ? 'animate-spin' : ''}`} /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="全范围规则检查" aria-label="全范围规则检查" disabled={mutationBlocked || !config} onClick={() => openScan('rules')}><FileSearch className="h-4 w-4" /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="指定账号深度复核" aria-label="指定账号深度复核" disabled={mutationBlocked || !config} onClick={() => openScan('deep')}><ShieldAlert className="h-4 w-4" /></Button><Button size="sm" type="button" disabled={uiBusy || !UI_PREVIEW_ONLY && !config} onClick={() => openScan()}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}增量巡检</Button></div></div>
         <Card className="min-w-0 overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">可疑用户列表</CardTitle><p className="text-xs leading-relaxed text-muted-foreground">最近 7 天、当前规则版本的最新中高风险结果，剔除管理员、白名单、当前已封禁账号及已标为误报的本次评估；后续新证据仍会重新检测。</p></CardHeader><CardContent className="p-0">
           {candidateError && <div className="p-4"><Notice kind="error">{candidateError}</Notice></div>}
           {candidates?.truncated && <div className="p-4"><Notice kind="warning">候选历史达到读取上限，当前名单不是全部历史结果。</Notice></div>}
@@ -1461,7 +1618,12 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       <TabsContent value="audit" className="mt-0"><Card className="overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">审计日志</CardTitle><p className="text-xs text-muted-foreground">保存执行人、原因、状态快照与备注修改，查看目标用户会打开账号卡片。</p></CardHeader><CardContent className="p-0">{renderHistoryTable()}</CardContent></Card></TabsContent>
     </Tabs>
 
-    {trackedJob && <Card ref={trackedSection} aria-live="polite"><CardContent className="flex flex-wrap items-center gap-4 p-4"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">{tracking ? <LoaderCircle className="h-5 w-5 animate-spin" /> : <ClipboardList className="h-5 w-5" />}</div><div className="min-w-40 flex-1 space-y-2"><strong className="text-sm font-medium">扫描批次 <code className="font-mono text-xs text-muted-foreground">{briefID(trackedJob.id)}</code></strong><p className="text-xs text-muted-foreground">{count(trackedJob.scanned)} / {count(trackedJob.user_ids?.length ?? 0)} 个账号 · 已评估 {count(trackedJob.assessed)} · 已确认处置 {count(trackedJob.banned)}</p><progress className="rc-progress" max={Math.max(1, trackedJob.user_ids?.length ?? 0)} value={trackedJob.scanned} aria-label="扫描进度" /></div><StateBadge state={trackedJob.state} />{tracking ? <Button variant="outline" size="sm" type="button" onClick={() => setTracking(false)}><Square className="mr-2 h-3.5 w-3.5" />停止页面跟踪</Button> : ['pending', 'running'].includes(trackedJob.state) ? <Button variant="outline" size="sm" type="button" disabled={UI_PREVIEW_ONLY} onClick={() => setTracking(true)}>继续跟踪</Button> : <Button variant="ghost" size="icon" type="button" onClick={() => setTrackedJob(null)} aria-label="收起批次状态"><X className="h-4 w-4" /></Button>}</CardContent></Card>}
+    {trackedJob && <section ref={trackedSection} className="rc-tracked-job" aria-label="扫描任务进度" aria-live="polite">
+      <div className="flex flex-wrap items-center gap-3"><ClipboardList className="h-5 w-5 shrink-0 text-primary" /><strong className="text-sm font-medium">扫描批次 <code className="font-mono text-xs text-muted-foreground">{briefID(trackedJob.id)}</code></strong><div className="ml-auto flex gap-2">{tracking ? <Button variant="ghost" size="icon" type="button" title="仅暂停页面跟踪，后台继续运行" aria-label="暂停页面跟踪，后台继续运行" onClick={() => setTracking(false)}><EyeOff className="h-4 w-4" /></Button> : ['pending', 'running', 'cancelling'].includes(trackedJob.state) ? <Button variant="ghost" size="icon" type="button" title="继续页面跟踪" aria-label="继续页面跟踪" disabled={UI_PREVIEW_ONLY} onClick={() => setTracking(true)}><Eye className="h-4 w-4" /></Button> : <Button variant="ghost" size="icon" type="button" title="收起批次状态" onClick={() => setTrackedJob(null)} aria-label="收起批次状态"><X className="h-4 w-4" /></Button>}</div></div>
+      <ScanProgress job={trackedJob} />
+      {!!trackedJob.errors?.length && <details className="border-t pt-3 text-xs text-destructive"><summary className="cursor-pointer font-medium">已记录 {count(trackedJob.errors.length)} 项错误</summary><ul className="mt-2 list-disc space-y-1 break-words pl-4">{trackedJob.errors.map((value, index) => <li key={index}>{value}</li>)}</ul></details>}
+      {renderJobCommands(trackedJob)}
+    </section>}
 
     {selectedUser && <AdminDialog title={`用户详情 · ${selectedUser.username || `#${selectedUser.id}`}`} wide onClose={() => setSelectedUser(null)}><RiskUserCard userId={selectedUser.id} username={selectedUser.username} tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} /></AdminDialog>}
 
@@ -1523,33 +1685,41 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       <DialogContent className="gap-6 sm:max-w-[600px]">
         <DialogHeader className="space-y-2">
           <DialogTitle className="flex items-center gap-2 text-lg"><Activity className="h-5 w-5 text-primary" />执行扫描</DialogTitle>
-          <DialogDescription>按已保存的规则和 AI 配置评估账号，扫描结果记录到评估与处置日志。</DialogDescription>
+          <DialogDescription>{scanMode === 'rules' ? '检查窗口内全部入选账号，仅保存规则评估，不调用 AI 或改变账号状态。' : scanMode === 'matrix' ? '仅复核当前关联组的明确成员，沿用矩阵固定窗口；共享出口不是同一人结论。' : scanMode === 'deep' ? '复核指定账号的新旧证据，管理员、白名单与人工误报保护保持生效。' : '全部入选账号先完成规则检查，仅有意义的新证据进入 AI 复核。'}</DialogDescription>
         </DialogHeader>
         <form className="space-y-5" onSubmit={submitScan}>
           {dialogError && <Notice kind="error">{dialogError}</Notice>}
           {UI_PREVIEW_ONLY && <Notice kind="info">数据获取已暂停，执行策略未读取。</Notice>}
           <div className="rc-field">
-            <label htmlFor="risk-scan-scope">账号范围</label>
-            <Select id="risk-scan-scope" aria-label="账号范围" value={scanScope} disabled={uiBusy} onChange={event => setScanScope(event.target.value as 'active' | 'selected')}>
-              <option value="active">分析窗口内有已归属事件的账号</option>
-              <option value="selected">指定账号</option>
+            <label htmlFor="risk-scan-mode">扫描模式</label>
+            <Select id="risk-scan-mode" aria-label="扫描模式" value={scanMode} disabled={uiBusy || scanMode === 'matrix'} onChange={event => {
+              const mode = event.target.value as ScanMode
+              setScanMode(mode)
+              if (mode === 'rules') setScanDryRun(true)
+            }}>
+              <option value="incremental">增量巡检</option>
+              <option value="rules">全范围规则检查</option>
+              <option value="deep">指定账号深度复核</option>
+              {matrixReview && <option value="matrix">矩阵选组复核</option>}
             </Select>
           </div>
-          {scanScope === 'selected' && <label className="rc-field"><span>账号 ID</span><textarea className="rc-textarea" rows={3} maxLength={100000} required placeholder="输入账号 ID，以逗号或换行分隔" value={scanIDs} disabled={uiBusy} onChange={event => setScanIDs(event.target.value)} /></label>}
+          {scanMode === 'deep' && <label className="rc-field"><span>账号 ID</span><textarea className="rc-textarea" rows={3} maxLength={100000} required placeholder="输入账号 ID，以逗号或换行分隔" value={scanIDs} disabled={uiBusy} onChange={event => setScanIDs(event.target.value)} /></label>}
+          {(scanMode === 'incremental' || scanMode === 'rules') && <p className="text-xs text-muted-foreground">账号范围：分析窗口内有已归属调用或登录事件的全部账号。</p>}
+          {scanMode === 'matrix' && matrixReview && <dl className="rc-detail-grid"><div><dt>当前组成员</dt><dd className="font-mono">{matrixReview.user_ids.map(id => `#${id}`).join('、')}</dd></div><div><dt>固定窗口</dt><dd>{time(matrixReview.window_start)} 至 {time(matrixReview.window_end)}</dd></div></dl>}
           <label className="rc-checkbox rounded-lg border bg-muted/30 p-3">
-            <input type="checkbox" checked={scanDryRun} disabled={uiBusy} onChange={event => setScanDryRun(event.target.checked)} />
+            <input type="checkbox" checked={scanMode === 'rules' || scanDryRun} disabled={uiBusy || scanMode === 'rules'} onChange={event => setScanDryRun(event.target.checked)} />
             <span><strong className="block font-medium text-foreground">试运行模式</strong><span className="mt-1 block text-xs">仅生成评估和处置计划，跳过账号变更</span></span>
           </label>
           <dl className="rc-detail-grid rounded-lg border bg-muted/20 p-3">
-            <div><dt>分析窗口</dt><dd>{config ? `${config.window_seconds} 秒` : '—'}</dd></div>
-            <div><dt>AI 辅助审核</dt><dd>{config ? config.ai.enabled ? config.ai.model || '已启用' : '未启用' : '—'}</dd></div>
+            <div><dt>分析窗口</dt><dd>{scanMode === 'matrix' && matrixReview ? `${matrixReview.window_end - matrixReview.window_start} 秒（固定）` : config ? `${config.window_seconds} 秒` : '—'}</dd></div>
+            <div><dt>AI 辅助审核</dt><dd>{scanMode === 'rules' ? '不调用' : config ? config.ai.enabled ? config.ai.model || '已启用' : '未启用' : '—'}</dd></div>
             <div><dt>规则版本</dt><dd>{config ? `v${config.version}` : '—'}</dd></div>
             <div><dt>已保存自动处置</dt><dd>{config ? config.auto_execute && !config.dry_run ? '允许' : '未生效' : '—'}</dd></div>
           </dl>
-          {!scanDryRun && !UI_PREVIEW_ONLY && <Notice kind="warning">{config?.auto_execute && !config.dry_run ? '正式扫描在同时满足组合规则、历史覆盖和当前策略时改变账号状态。AI 意见不单独触发封禁。' : '已保存策略未允许正式自动处置，本次扫描只生成评估及审查记录。'}</Notice>}
+          {scanMode !== 'rules' && !scanDryRun && !UI_PREVIEW_ONLY && <Notice kind="warning">{config?.auto_execute && !config.dry_run ? '正式扫描在同时满足组合规则、历史覆盖和当前策略时改变账号状态。AI 意见不单独触发封禁。' : '已保存策略未允许正式自动处置，本次扫描只生成评估及审查记录。'}</Notice>}
           <DialogFooter className="rc-scan-footer gap-2 border-t pt-4 sm:gap-2 sm:space-x-0">
             <Button type="button" variant="ghost" disabled={uiBusy} onClick={() => setScanOpen(false)}>取消</Button>
-            <Button type="submit" disabled={mutationBlocked || scanScope === 'selected' && !scanIDs.trim()}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}开始扫描</Button>
+            <Button type="submit" disabled={mutationBlocked || scanMode === 'deep' && !scanIDs.trim() || scanMode === 'matrix' && !matrixReview}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}开始扫描</Button>
           </DialogFooter>
         </form>
       </DialogContent>

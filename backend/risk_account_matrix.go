@@ -208,13 +208,9 @@ func buildRiskAccountMatrix(users []managedUserRecord, events []networkEvent, st
 			if class != "missing" && class != "invalid" {
 				member.LoginIPs = riskAccountAppendUnique(member.LoginIPs, ip)
 			}
-			if class == "public" {
-				addEvidence("shared_login_ip", ip, event)
-			}
 			if event.BrowserID != "" {
 				data.Coverage.BrowserEvents++
 				member.Browsers = riskAccountAppendUnique(member.Browsers, event.BrowserID)
-				addEvidence("shared_verified_browser_id", event.BrowserID, event)
 			}
 		} else {
 			member.CallEvents++
@@ -222,14 +218,13 @@ func buildRiskAccountMatrix(users []managedUserRecord, events []networkEvent, st
 			if class != "missing" && class != "invalid" {
 				member.CallIPs = riskAccountAppendUnique(member.CallIPs, ip)
 			}
-			if class == "public" {
-				addEvidence("shared_call_ip", ip, event)
-			}
 			if event.TokenID > 0 {
 				token := strconv.FormatInt(event.TokenID, 10)
 				member.Tokens = riskAccountAppendUnique(member.Tokens, token)
-				addEvidence("shared_token", token, event)
 			}
+		}
+		for _, relation := range riskDirectRelations(event) {
+			addEvidence(relation.kind, relation.key, event)
 		}
 	}
 	// Identical member sets combine evidence; overlapping sets remain separate

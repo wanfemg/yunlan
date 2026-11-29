@@ -72,46 +72,76 @@ type riskRelatedEvidence struct {
 type riskRelatedGroup struct {
 	kind, key       string
 	users           map[int64]struct{}
+	memberIDs       []int64
+	fingerprint     string
 	firstSeen, last int64
 }
 
 type riskRelatedIndex struct {
 	byUser map[int64][]*riskRelatedGroup
+	groups []*riskRelatedGroup
+}
+
+type riskDirectRelation struct {
+	kind string
+	key  string
+}
+
+func riskDirectRelations(event networkEvent) []riskDirectRelation {
+	if event.UserID <= 0 {
+		return nil
+	}
+	relations := make([]riskDirectRelation, 0, 2)
+	ip, class := classifyNetworkIP(event.IP)
+	switch event.Source {
+	case networkSourceLogin:
+		if event.Result != "success" {
+			return nil
+		}
+		if class == "public" {
+			relations = append(relations, riskDirectRelation{"shared_login_ip", ip})
+		}
+		if event.BrowserID != "" {
+			relations = append(relations, riskDirectRelation{"shared_verified_browser_id", event.BrowserID})
+		}
+	case networkSourceCall:
+		if class == "public" {
+			relations = append(relations, riskDirectRelation{"shared_call_ip", ip})
+		}
+		if event.TokenID > 0 {
+			relations = append(relations, riskDirectRelation{"shared_token", strconv.FormatInt(event.TokenID, 10)})
+		}
+	}
+	return relations
 }
 
 // Build once per scan window using all users' events, then reuse it for every
 // account. The assessment output is bounded; the underlying counts stay exact.
 func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIndex {
 	groups := map[string]*riskRelatedGroup{}
+	seen := map[string]bool{}
 	for _, event := range events {
 		if event.UserID <= 0 || event.OccurredAt < start || event.OccurredAt >= end {
 			continue
 		}
-		kind, key := "", ""
-		switch event.Source {
-		case networkSourceLogin:
-			if event.Result == "success" && event.BrowserID != "" {
-				kind, key = "shared_verified_browser_id", event.BrowserID
-			}
-		case networkSourceCall:
-			if event.TokenID > 0 {
-				kind, key = "shared_token", strconv.FormatInt(event.TokenID, 10)
-			}
-		}
-		if key == "" {
+		eventKey := networkEventKey(event)
+		if seen[eventKey] {
 			continue
 		}
-		identity := kind + ":" + key
-		group := groups[identity]
-		if group == nil {
-			digest := sha256.Sum256([]byte(identity))
-			group = &riskRelatedGroup{kind: kind, key: hex.EncodeToString(digest[:8]),
-				users: map[int64]struct{}{}, firstSeen: event.OccurredAt}
-			groups[identity] = group
+		seen[eventKey] = true
+		for _, relation := range riskDirectRelations(event) {
+			identity := relation.kind + ":" + relation.key
+			group := groups[identity]
+			if group == nil {
+				digest := sha256.Sum256([]byte(identity))
+				group = &riskRelatedGroup{kind: relation.kind, key: hex.EncodeToString(digest[:8]),
+					users: map[int64]struct{}{}, firstSeen: event.OccurredAt}
+				groups[identity] = group
+			}
+			group.users[event.UserID] = struct{}{}
+			group.firstSeen = min(group.firstSeen, event.OccurredAt)
+			group.last = max(group.last, event.OccurredAt)
 		}
-		group.users[event.UserID] = struct{}{}
-		group.firstSeen = min(group.firstSeen, event.OccurredAt)
-		group.last = max(group.last, event.OccurredAt)
 	}
 	index := &riskRelatedIndex{byUser: map[int64][]*riskRelatedGroup{}}
 	for _, group := range groups {
@@ -119,9 +149,23 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 			continue
 		}
 		for id := range group.users {
+			group.memberIDs = append(group.memberIDs, id)
 			index.byUser[id] = append(index.byUser[id], group)
 		}
+		sort.Slice(group.memberIDs, func(i, j int) bool { return group.memberIDs[i] < group.memberIDs[j] })
+		group.fingerprint = riskEvidenceDigest(struct {
+			Kind, Key string
+			Members   []int64
+		}{group.kind, group.key, group.memberIDs})
+		index.groups = append(index.groups, group)
 	}
+	sort.Slice(index.groups, func(i, j int) bool {
+		left, right := index.groups[i], index.groups[j]
+		if left.kind != right.kind {
+			return left.kind < right.kind
+		}
+		return left.key < right.key
+	})
 	for _, values := range index.byUser {
 		sort.Slice(values, func(i, j int) bool {
 			if len(values[i].users) != len(values[j].users) {
@@ -137,6 +181,8 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 }
 
 func (snapshot *riskEventSnapshot) relatedIndex(start, end int64) *riskRelatedIndex {
+	snapshot.mu.Lock()
+	defer snapshot.mu.Unlock()
 	key := fmt.Sprintf("%d:%d", start, end)
 	if snapshot.related == nil {
 		snapshot.related = map[string]*riskRelatedIndex{}
@@ -161,11 +207,7 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 		if position >= groupLimit {
 			continue
 		}
-		ids := make([]int64, 0, len(group.users))
-		for id := range group.users {
-			ids = append(ids, id)
-		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		ids := append([]int64(nil), group.memberIDs...)
 		if len(ids) > memberLimit {
 			// Always retain the account being assessed in the bounded member list.
 			ids = ids[:memberLimit]
@@ -178,15 +220,11 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 				sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 			}
 		}
+		strength, source, description := matrixEvidenceDefinition(group.kind)
 		item := riskRelatedEvidence{
 			Type: group.kind, Key: group.key, UserIDs: ids, TotalUsers: len(group.users),
 			Truncated: len(group.users) > memberLimit, FirstSeen: group.firstSeen, LastSeen: group.last,
-			Source: "login_history", Strength: "high",
-			Description: "历史同一已验证 BrowserID 成功登录多个账号；仅说明浏览器关联，不证明同一自然人。",
-		}
-		if group.kind == "shared_token" {
-			item.Source, item.Strength = networkSourceCall, "medium"
-			item.Description = "调用日志中的同一令牌关联多个账号，可能来自转发或共享服务，需人工复核。"
+			Source: source, Strength: strength, Description: description,
 		}
 		assessment.RelatedEvidence = append(assessment.RelatedEvidence, item)
 	}
@@ -369,6 +407,7 @@ type riskReviewRecord struct {
 	Operator          string `json:"operator"`
 	RuleVersion       int64  `json:"rule_version"`
 	DetectionRevision int    `json:"detection_revision"`
+	RulesFingerprint  string `json:"rules_fingerprint,omitempty"`
 	CreatedAt         int64  `json:"created_at"`
 }
 
@@ -457,7 +496,8 @@ func (s *dashboardService) riskSaveUserReviewHTTP(c *gin.Context) {
 	}
 	record := riskReviewRecord{ID: riskID("review"), UserID: id, AssessmentID: assessment.ID,
 		Status: input.Status, Reason: input.Reason, Operator: "admin",
-		RuleVersion: assessment.RuleVersion, DetectionRevision: assessment.DetectionRevision, CreatedAt: store.now().Unix()}
+		RuleVersion: assessment.RuleVersion, DetectionRevision: assessment.DetectionRevision,
+		RulesFingerprint: assessment.RulesFingerprint, CreatedAt: store.now().Unix()}
 	assessment.Review = &record
 	auditID := riskID("audit")
 	records := map[string]any{
@@ -498,9 +538,14 @@ func (s *dashboardService) attachRiskReview(ctx context.Context, assessment *ris
 // reviewed assessment and later evidence for the same account.
 func riskAssessmentReviewRejected(payload json.RawMessage) bool {
 	var record struct {
-		ID     string            `json:"id"`
-		Review *riskReviewRecord `json:"review"`
+		ID                string            `json:"id"`
+		RuleVersion       int64             `json:"rule_version"`
+		DetectionRevision int               `json:"detection_revision"`
+		RulesFingerprint  string            `json:"rules_fingerprint"`
+		Review            *riskReviewRecord `json:"review"`
 	}
 	return json.Unmarshal(payload, &record) == nil && record.Review != nil &&
-		record.Review.AssessmentID == record.ID && record.Review.Status == "false_positive"
+		record.Review.Status == "false_positive" && (record.Review.AssessmentID == record.ID ||
+		record.RulesFingerprint != "" && record.Review.RulesFingerprint == record.RulesFingerprint &&
+			record.Review.RuleVersion == record.RuleVersion && record.Review.DetectionRevision == record.DetectionRevision)
 }

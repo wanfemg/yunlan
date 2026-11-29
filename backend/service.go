@@ -30,6 +30,8 @@ type dashboardService struct {
 	dashboardCache     *DashboardCache
 	dashboardFloor     atomic.Int64
 	notifications      riskNotificationRuntime
+	aiExecution        riskAIExecutionRuntime
+	riskScans          riskScanRuntime
 }
 
 func newDashboardService(config Config) (*dashboardService, error) {

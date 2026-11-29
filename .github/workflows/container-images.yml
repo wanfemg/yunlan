@@ -74,6 +74,10 @@ jobs:
           node scripts/test-risk-notifications.mjs
           SITEADMIN_REAL_NOTIFICATIONS=1 node scripts/test-risk-notifications.mjs
           SITEADMIN_GENERATED_NOTIFICATION_LINKS=1 node scripts/test-risk-linkage.mjs
+          node scripts/test-risk-ai-scan.mjs
+          SITEADMIN_TEST_AI_BIND_ADDRESS=0.0.0.0 \
+          SITEADMIN_TEST_AI_HOST="$(docker network inspect yunlan_default --format '{{(index .IPAM.Config 0).Gateway}}')" \
+          SITEADMIN_REAL_AI_SCAN=1 node scripts/test-risk-ai-scan.mjs
       - name: Reproduce and migrate legacy multi-file labels
         run: |
           docker network create yunlan-ci-upstream

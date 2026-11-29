@@ -50,11 +50,18 @@ func riskFailure(status int, message string) error {
 }
 
 type riskAIConfig struct {
-	Enabled        bool   `json:"enabled"`
-	BaseURL        string `json:"base_url"`
-	APIKey         string `json:"api_key,omitempty"`
-	Model          string `json:"model"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
+	Enabled           bool   `json:"enabled"`
+	BaseURL           string `json:"base_url"`
+	APIKey            string `json:"api_key,omitempty"`
+	Model             string `json:"model"`
+	TimeoutSeconds    int    `json:"timeout_seconds"`
+	Concurrency       int    `json:"concurrency"`
+	RequestsPerMinute int    `json:"requests_per_minute"`
+	CacheTTLSeconds   int    `json:"cache_ttl_seconds"`
+	BatchSize         int    `json:"batch_size"`
+	MaxInputBytes     int    `json:"max_input_bytes"`
+	MaxOutputTokens   int    `json:"max_output_tokens"`
+	RetryLimit        int    `json:"retry_limit"`
 }
 
 type riskConfig struct {
@@ -79,11 +86,36 @@ func defaultRiskConfig() riskConfig {
 		Version: 1, DryRun: true, ScanIntervalSeconds: 300, WindowSeconds: 3600,
 		MinRequests: 100, MaxRequestsPerMinute: 600, ConcurrentTokenIPs: 3, MinBurstRatio: 3,
 		LoginFailuresThreshold: 10, Whitelist: []int64{}, ReviewRules: defaultRiskReviewRules(),
-		AI: riskAIConfig{TimeoutSeconds: 20},
+		AI: riskAIConfig{TimeoutSeconds: 20, Concurrency: 3, RequestsPerMinute: 60,
+			CacheTTLSeconds: 3600, BatchSize: 5, MaxInputBytes: 24000, MaxOutputTokens: 2000, RetryLimit: 1},
 	}
 }
 
+func normalizeRiskAIConfig(config riskAIConfig) riskAIConfig {
+	defaults := defaultRiskConfig().AI
+	if config.Concurrency == 0 {
+		config.Concurrency = defaults.Concurrency
+	}
+	if config.RequestsPerMinute == 0 {
+		config.RequestsPerMinute = defaults.RequestsPerMinute
+	}
+	if config.CacheTTLSeconds == 0 {
+		config.CacheTTLSeconds = defaults.CacheTTLSeconds
+	}
+	if config.BatchSize == 0 {
+		config.BatchSize = defaults.BatchSize
+	}
+	if config.MaxInputBytes == 0 {
+		config.MaxInputBytes = defaults.MaxInputBytes
+	}
+	if config.MaxOutputTokens == 0 {
+		config.MaxOutputTokens = defaults.MaxOutputTokens
+	}
+	return config
+}
+
 func validateRiskConfig(config riskConfig) error {
+	config.AI = normalizeRiskAIConfig(config.AI)
 	if err := validateRiskReviewRules(config.ReviewRules); err != nil {
 		return err
 	}
@@ -107,6 +139,15 @@ func validateRiskConfig(config riskConfig) error {
 	if config.AI.TimeoutSeconds < 1 || config.AI.TimeoutSeconds > 60 {
 		return riskFailure(http.StatusBadRequest, "AI timeout must be between 1 and 60 seconds")
 	}
+	if config.AI.Concurrency < 1 || config.AI.Concurrency > 8 ||
+		config.AI.RequestsPerMinute < 1 || config.AI.RequestsPerMinute > 600 ||
+		config.AI.CacheTTLSeconds < 60 || config.AI.CacheTTLSeconds > 86400 ||
+		config.AI.BatchSize < 1 || config.AI.BatchSize > 5 ||
+		config.AI.MaxInputBytes < 4000 || config.AI.MaxInputBytes > 96000 ||
+		config.AI.MaxOutputTokens < 400 || config.AI.MaxOutputTokens > 8000 ||
+		config.AI.RetryLimit < 0 || config.AI.RetryLimit > 2 {
+		return riskFailure(http.StatusBadRequest, "AI execution limits are invalid")
+	}
 	if config.AI.BaseURL != "" {
 		parsed, err := url.Parse(config.AI.BaseURL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
@@ -124,6 +165,7 @@ func validateRiskConfig(config riskConfig) error {
 }
 
 func publicRiskConfig(config riskConfig) map[string]any {
+	config.AI = normalizeRiskAIConfig(config.AI)
 	raw, _ := json.Marshal(config)
 	var result map[string]any
 	_ = json.Unmarshal(raw, &result)
@@ -479,6 +521,7 @@ func (store *riskControlStore) config(ctx context.Context) (riskConfig, error) {
 	if _, err := store.get(ctx, "config", &config); err != nil {
 		return riskConfig{}, err
 	}
+	config.AI = normalizeRiskAIConfig(config.AI)
 	if err := validateRiskConfig(config); err != nil {
 		return riskConfig{}, riskFailure(http.StatusServiceUnavailable, "stored risk configuration is invalid")
 	}
@@ -540,6 +583,8 @@ type riskEvidenceKey struct{}
 type riskSnapshotKey struct{}
 
 type riskEventSnapshot struct {
+	mu               sync.Mutex
+	prepared         *riskPreparedScanEvidence
 	byUser           map[int64][]networkEvent
 	byClaim          map[string][]networkEvent
 	metadata         map[string]any
@@ -575,6 +620,8 @@ func (snapshot *riskEventSnapshot) userEvents(user riskUserState) []networkEvent
 }
 
 func (snapshot *riskEventSnapshot) historyCompleteFor(ctx context.Context, network *networkStore, start int64) (bool, error) {
+	snapshot.mu.Lock()
+	defer snapshot.mu.Unlock()
 	if snapshot.coverageKnown && snapshot.coverageStart == start {
 		return snapshot.coverageComplete, nil
 	}
@@ -730,6 +777,15 @@ func (s *dashboardService) performRiskUserAction(ctx context.Context, userID int
 		if !found || saved.UserID != userID || !saved.AutoEligible ||
 			saved.Review != nil && saved.Review.Status == "false_positive" {
 			return nil, riskFailure(http.StatusConflict, "scan evidence was withdrawn or marked as a false positive")
+		}
+		latestReview, err := store.userReview(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if latestReview != nil && latestReview.Status == "false_positive" &&
+			latestReview.RuleVersion == saved.RuleVersion && latestReview.DetectionRevision == saved.DetectionRevision &&
+			(latestReview.AssessmentID == saved.ID || latestReview.RulesFingerprint != "" && latestReview.RulesFingerprint == saved.RulesFingerprint) {
+			return nil, riskFailure(http.StatusConflict, "current manual review excludes this scan evidence")
 		}
 		if s.network == nil || saved.WindowEnd <= saved.WindowStart {
 			return nil, riskFailure(http.StatusForbidden, "automatic actions require verified event coverage")
@@ -896,33 +952,36 @@ type riskAIResult struct {
 }
 
 type riskAssessment struct {
-	ID                       string                `json:"id"`
-	UserID                   int64                 `json:"user_id"`
-	WindowStart              int64                 `json:"window_start"`
-	WindowEnd                int64                 `json:"window_end"`
-	CreatedAt                int64                 `json:"created_at"`
-	RuleVersion              int64                 `json:"rule_version"`
-	DetectionRevision        int                   `json:"detection_revision"`
-	Features                 riskFeatures          `json:"features"`
-	Findings                 []riskFinding         `json:"findings"`
-	Score                    int                   `json:"score"`
-	Level                    string                `json:"level"`
-	ProposedAction           string                `json:"proposed_action"`
-	AutoEligible             bool                  `json:"auto_eligible"`
-	Whitelisted              bool                  `json:"whitelisted"`
-	DryRun                   bool                  `json:"dry_run"`
-	AI                       riskAIResult          `json:"ai"`
-	ActionID                 string                `json:"action_id,omitempty"`
-	ActionError              string                `json:"action_error,omitempty"`
-	DataNotes                []string              `json:"data_notes"`
-	HistoryComplete          bool                  `json:"history_complete"`
-	HistoryCoverageStart     int64                 `json:"history_coverage_start"`
-	RelatedEvidence          []riskRelatedEvidence `json:"related_evidence"`
-	RelatedEvidenceTruncated bool                  `json:"related_evidence_truncated"`
-	ModelFailuresTruncated   bool                  `json:"model_failures_truncated"`
-	Review                   *riskReviewRecord     `json:"review,omitempty"`
-	LatestReview             *riskReviewRecord     `json:"latest_review,omitempty"`
-	SyncState                string                `json:"sync_state,omitempty"`
+	ID                       string                     `json:"id"`
+	UserID                   int64                      `json:"user_id"`
+	WindowStart              int64                      `json:"window_start"`
+	WindowEnd                int64                      `json:"window_end"`
+	CreatedAt                int64                      `json:"created_at"`
+	RuleVersion              int64                      `json:"rule_version"`
+	DetectionRevision        int                        `json:"detection_revision"`
+	Features                 riskFeatures               `json:"features"`
+	Findings                 []riskFinding              `json:"findings"`
+	Score                    int                        `json:"score"`
+	Level                    string                     `json:"level"`
+	ProposedAction           string                     `json:"proposed_action"`
+	AutoEligible             bool                       `json:"auto_eligible"`
+	Whitelisted              bool                       `json:"whitelisted"`
+	DryRun                   bool                       `json:"dry_run"`
+	AI                       riskAIResult               `json:"ai"`
+	ActionID                 string                     `json:"action_id,omitempty"`
+	ActionError              string                     `json:"action_error,omitempty"`
+	DataNotes                []string                   `json:"data_notes"`
+	HistoryComplete          bool                       `json:"history_complete"`
+	HistoryCoverageStart     int64                      `json:"history_coverage_start"`
+	RelatedEvidence          []riskRelatedEvidence      `json:"related_evidence"`
+	RelatedEvidenceTruncated bool                       `json:"related_evidence_truncated"`
+	ModelFailuresTruncated   bool                       `json:"model_failures_truncated"`
+	Review                   *riskReviewRecord          `json:"review,omitempty"`
+	LatestReview             *riskReviewRecord          `json:"latest_review,omitempty"`
+	SyncState                string                     `json:"sync_state,omitempty"`
+	EvidenceFingerprint      string                     `json:"evidence_fingerprint,omitempty"`
+	RulesFingerprint         string                     `json:"rules_fingerprint,omitempty"`
+	GlobalFailures           []riskGlobalFailureContext `json:"global_failures"`
 }
 
 func riskSetValues(values map[string]struct{}) []string {
@@ -947,7 +1006,7 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 
 // Bump when changing scoring semantics. Old assessments stay visible, but may
 // not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 3
+const riskDetectionRevision = 4
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{
@@ -1215,10 +1274,6 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	if userID < 1 {
 		return riskAssessment{}, riskFailure(http.StatusBadRequest, "user_id must be positive")
 	}
-	user, err := store.user(ctx, userID)
-	if err != nil {
-		return riskAssessment{}, err
-	}
 	snapshot, ok := ctx.Value(riskSnapshotKey{}).(*riskEventSnapshot)
 	if !ok {
 		events, err := s.riskEvents(ctx, end-30*86400-2*config.WindowSeconds, end)
@@ -1231,41 +1286,40 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 		}
 		snapshot = newRiskEventSnapshot(events, metadata)
 	}
-	events := associateRiskAttempts(snapshot.userEvents(user), user)
-	start, end := s.clampLogWindow(end-config.WindowSeconds, end)
-	assessment := evaluateRiskEvents(userID, start, end, config, events)
-	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(start, end))
-	assessment.ID = id
-	historyComplete, err := snapshot.historyCompleteFor(ctx, s.network, assessment.HistoryCoverageStart)
+	prepared, err := s.prepareRiskScanEvidence(ctx, config, []int64{userID}, end, snapshot)
 	if err != nil {
 		return riskAssessment{}, err
 	}
-	assessment.HistoryComplete = historyComplete
-	if !historyComplete {
-		assessment.AutoEligible = false
+	assessment, err := s.riskRuleAssessment(ctx, userID, config, id, end, snapshot, prepared)
+	if err != nil {
+		return riskAssessment{}, err
+	}
+	if riskScanSelectAI("deep", config, assessment) {
+		progress := riskScanUserProgress{RuleAutoEligible: assessment.AutoEligible, RuleAction: assessment.ProposedAction}
+		item := riskAIReviewItem{ID: id, Fingerprint: assessment.EvidenceFingerprint, Assessments: []riskAssessment{assessment}}
+		assessment.AI, assessment.AutoEligible = riskAIResult{Status: "pending"}, false
 		if assessment.ProposedAction == "ban" {
 			assessment.ProposedAction = "review"
 		}
-		assessment.DataNotes = append(assessment.DataNotes, "Historical call coverage does not cover both comparison windows; automatic actions are disabled.")
-	}
-	if user.Role >= 10 {
-		assessment.Whitelisted, assessment.AutoEligible, assessment.ProposedAction = true, false, "observe"
-	}
-	if err := s.attachRiskReview(ctx, &assessment); err != nil {
-		return riskAssessment{}, err
-	}
-	if config.AI.Enabled {
-		assessment.AI, err = requestRiskAI(ctx, config.AI, assessment)
-		if err != nil || assessment.AI.RiskLevel == "unknown" {
-			// AI failure is durable and disables automatic execution for this assessment.
-			assessment.AutoEligible = false
-			if assessment.ProposedAction == "ban" {
-				assessment.ProposedAction = "review"
-				assessment.DataNotes = append(assessment.DataNotes, "AI did not return a usable review; automatic execution is blocked for this assessment.")
-			}
+		if err := store.put(ctx, "assessment:"+id, assessment); err != nil {
+			return riskAssessment{}, err
 		}
+		err := s.executeRiskAIReviews(ctx, config, []riskAIReviewItem{item}, func(update riskAIReviewProgress) error {
+			if result, found := update.Results[userID]; found {
+				riskScanApplyAI(&assessment, &progress, result)
+			}
+			return nil
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return riskAssessment{}, ctx.Err()
+			}
+			riskScanApplyAI(&assessment, &progress, riskAIResult{Status: "unavailable"})
+		}
+	} else if config.AI.Enabled {
+		assessment.AI = riskAIResult{Status: "skipped"}
 	}
-	if err := store.put(ctx, "assessment:"+id, assessment); err != nil {
+	if err := s.saveRiskAssessmentWithReview(ctx, &assessment, nil); err != nil {
 		return riskAssessment{}, err
 	}
 	s.notifyRiskAssessment(ctx, assessment)
@@ -1273,167 +1327,81 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 }
 
 type riskScanJob struct {
-	ID        string     `json:"id"`
-	State     string     `json:"state"`
-	Config    riskConfig `json:"config"`
-	UserIDs   []int64    `json:"user_ids"`
-	Cursor    int        `json:"cursor"`
-	Scanned   int        `json:"scanned"`
-	Assessed  int        `json:"assessed"`
-	Banned    int        `json:"banned"`
-	Errors    []string   `json:"errors"`
-	CreatedAt int64      `json:"created_at"`
-	UpdatedAt int64      `json:"updated_at"`
-	WindowEnd int64      `json:"window_end"`
+	ID                string     `json:"id"`
+	State             string     `json:"state"`
+	Config            riskConfig `json:"config"`
+	UserIDs           []int64    `json:"user_ids"`
+	Cursor            int        `json:"cursor"`
+	Scanned           int        `json:"scanned"`
+	Assessed          int        `json:"assessed"`
+	Banned            int        `json:"banned"`
+	Errors            []string   `json:"errors"`
+	CreatedAt         int64      `json:"created_at"`
+	UpdatedAt         int64      `json:"updated_at"`
+	WindowEnd         int64      `json:"window_end"`
+	WindowStart       int64      `json:"window_start"`
+	ReadFloor         int64      `json:"read_floor"`
+	Mode              string     `json:"mode"`
+	Phase             string     `json:"phase"`
+	RulesChecked      int        `json:"rules_checked"`
+	RuleHits          int        `json:"rule_hits"`
+	AIQueued          int        `json:"ai_queued"`
+	AIRunning         int        `json:"ai_running"`
+	AICompleted       int        `json:"ai_completed"`
+	AIFailed          int        `json:"ai_failed"`
+	AICached          int        `json:"ai_cached"`
+	AISkipped         int        `json:"ai_skipped"`
+	AIRequests        int        `json:"ai_requests"`
+	AIAccounts        int        `json:"ai_accounts"`
+	AccountsExcluded  int        `json:"accounts_excluded"`
+	ExplicitSelection bool       `json:"explicit_selection,omitempty"`
+	InputTokens       *int64     `json:"input_tokens"`
+	OutputTokens      *int64     `json:"output_tokens"`
+	UsageUnknown      bool       `json:"usage_unknown,omitempty"`
+	AIReviewMillis    int64      `json:"ai_review_ms,omitempty"`
+	AIReviewsMeasured int        `json:"ai_reviews_measured,omitempty"`
+	ElapsedMillis     int64      `json:"elapsed_ms"`
+	RunStartedMillis  int64      `json:"run_started_ms,omitempty"`
+	ItemIDs           []string   `json:"item_ids,omitempty"`
 }
 
 func publicRiskJob(job riskScanJob) map[string]any {
+	elapsed := job.ElapsedMillis
+	if job.RunStartedMillis > 0 && job.State == "running" {
+		elapsed += max(0, time.Now().UnixMilli()-job.RunStartedMillis)
+	}
+	var eta *int64
+	if job.State == "running" && job.AIReviewsMeasured > 0 && job.AIQueued+job.AIRunning > 0 {
+		concurrency := max(1, job.Config.AI.Concurrency)
+		estimate := int64(math.Ceil(float64(job.AIReviewMillis) / float64(job.AIReviewsMeasured) *
+			float64(job.AIQueued+job.AIRunning) / float64(concurrency) / 1000))
+		eta = &estimate
+	}
+	inputTokens, outputTokens := job.InputTokens, job.OutputTokens
+	if job.UsageUnknown || job.AIQueued+job.AIRunning > 0 {
+		inputTokens, outputTokens = nil, nil
+	}
 	return map[string]any{
 		"id": job.ID, "state": job.State, "config": publicRiskConfig(job.Config),
 		"user_ids": job.UserIDs, "cursor": job.Cursor, "scanned": job.Scanned, "assessed": job.Assessed,
 		"banned": job.Banned, "errors": job.Errors, "created_at": job.CreatedAt, "updated_at": job.UpdatedAt,
-		"window_end": job.WindowEnd,
+		"window_end":   job.WindowEnd,
+		"window_start": job.WindowStart, "mode": job.Mode, "phase": job.Phase,
+		"rules_checked": job.RulesChecked, "rule_hits": job.RuleHits,
+		"ai_queued": job.AIQueued, "ai_running": job.AIRunning,
+		"ai_completed": job.AICompleted, "ai_failed": job.AIFailed, "ai_cached": job.AICached,
+		"ai_skipped": job.AISkipped, "ai_requests": job.AIRequests, "ai_accounts": job.AIAccounts,
+		"accounts_excluded": job.AccountsExcluded,
+		"elapsed_ms":        elapsed, "eta_seconds": eta, "input_tokens": inputTokens, "output_tokens": outputTokens,
 	}
 }
 
 func (s *dashboardService) createRiskScan(ctx context.Context, config riskConfig, userIDs []int64) (riskScanJob, error) {
-	seen := map[int64]bool{}
-	for _, id := range userIDs {
-		if id < 1 {
-			return riskScanJob{}, riskFailure(http.StatusBadRequest, "scan user IDs must be positive")
-		}
-		seen[id] = true
-	}
-	now := s.riskModule().now().Unix()
-	if len(userIDs) == 0 {
-		events, err := s.riskEvents(ctx, now-config.WindowSeconds, now)
-		if err != nil {
-			return riskScanJob{}, err
-		}
-		for _, event := range events {
-			if event.UserID > 0 {
-				seen[event.UserID] = true
-			}
-		}
-	}
-	ids := make([]int64, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	job := riskScanJob{ID: riskID("scan"), State: "pending", Config: config, UserIDs: ids,
-		Errors: []string{}, CreatedAt: now, UpdatedAt: now, WindowEnd: now}
-	if err := s.riskModule().put(ctx, "job:"+job.ID, job); err != nil {
-		return riskScanJob{}, err
-	}
-	return job, nil
+	return s.createRiskScanWithOptions(ctx, config, userIDs, "incremental", 0, 0)
 }
 
-func (s *dashboardService) runRiskJob(ctx context.Context, id string) (resultErr error) {
-	store := s.riskModule()
-	owner := riskID("worker")
-	acquired, err := store.acquire(ctx, "scan", owner, 180)
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		return nil
-	}
-	defer store.release(context.Background(), "scan", owner)
-	job := riskScanJob{Config: defaultRiskConfig()}
-	found, err := store.get(ctx, "job:"+id, &job)
-	if err != nil {
-		return err
-	}
-	if !found || job.State == "complete" {
-		return nil
-	}
-	defer func() {
-		if resultErr != nil && !errors.Is(resultErr, context.Canceled) && !errors.Is(resultErr, context.DeadlineExceeded) {
-			s.notifyRiskIncident(ctx, "risk_scan", false, job.ID, false)
-		}
-	}()
-	job.State, job.UpdatedAt = "running", store.now().Unix()
-	if err := store.put(ctx, "job:"+id, job); err != nil {
-		return err
-	}
-	if job.Cursor < len(job.UserIDs) {
-		events, err := s.riskEvents(ctx, job.WindowEnd-30*86400-2*job.Config.WindowSeconds, job.WindowEnd)
-		if err != nil {
-			if len(job.Errors) == 0 || job.Errors[len(job.Errors)-1] != "event snapshot unavailable; scan will retry" {
-				job.Errors = append(job.Errors, "event snapshot unavailable; scan will retry")
-			}
-			_ = store.put(ctx, "job:"+id, job)
-			return err
-		}
-		metadata, err := s.network.Metadata(ctx)
-		if err != nil {
-			return err
-		}
-		ctx = context.WithValue(ctx, riskSnapshotKey{}, newRiskEventSnapshot(events, metadata))
-	}
-	for job.Cursor < len(job.UserIDs) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		held, err := store.acquire(ctx, "scan", owner, 180)
-		if err != nil || !held {
-			return riskFailure(http.StatusConflict, "scan lease was lost")
-		}
-		userID := job.UserIDs[job.Cursor]
-		digest := sha256.Sum256([]byte(job.ID + ":" + strconv.FormatInt(userID, 10)))
-		assessment, assessmentErr := s.assessRiskUser(ctx, userID, job.Config, hex.EncodeToString(digest[:]), job.WindowEnd)
-		if assessmentErr == nil && job.Config.AutoExecute && !job.Config.DryRun && assessment.AutoEligible && !assessment.Whitelisted {
-			evidenceIDs := make([]string, 0, len(assessment.Findings))
-			for _, finding := range assessment.Findings {
-				evidenceIDs = append(evidenceIDs, finding.ID)
-			}
-			actionContext := context.WithValue(ctx, riskEvidenceKey{}, riskActionEvidence{
-				AssessmentID: assessment.ID, RuleVersion: assessment.RuleVersion, DetectionRevision: assessment.DetectionRevision,
-				EvidenceIDs: evidenceIDs,
-			})
-			action, actionErr := s.performRiskUserAction(actionContext, userID, "ban",
-				"Configured deterministic rule: token_fanout_with_burst; assessment "+assessment.ID, "risk-scan",
-				job.ID+":"+strconv.FormatInt(userID, 10),
-				"自动扫描批次 "+job.ID+"；规则版本 "+strconv.FormatInt(assessment.RuleVersion, 10)+"；命中 token_fanout_with_burst。")
-			if actionErr == nil {
-				if persisted, ok := action["action"].(riskAction); ok {
-					assessment.ActionID = persisted.ID
-					if persisted.OwnsTransition && persisted.State == "verified" {
-						job.Banned++
-					}
-				}
-			} else {
-				assessment.ActionError = "action did not complete; inspect action records"
-				if len(job.Errors) < 100 {
-					job.Errors = append(job.Errors, fmt.Sprintf("user %d: action requires review", userID))
-				}
-			}
-			if err := store.put(ctx, "assessment:"+assessment.ID, assessment); err != nil {
-				return err
-			}
-		}
-		job.Scanned++
-		if assessmentErr == nil {
-			job.Assessed++
-		} else if len(job.Errors) < 100 {
-			job.Errors = append(job.Errors, fmt.Sprintf("user %d: assessment unavailable", userID))
-		}
-		job.Cursor++
-		job.UpdatedAt = store.now().Unix()
-		if err := store.put(ctx, "job:"+id, job); err != nil {
-			return err
-		}
-	}
-	job.State, job.UpdatedAt = "complete", store.now().Unix()
-	if err := store.put(ctx, "job:"+id, job); err != nil {
-		return err
-	}
-	s.notifyRiskEvent(ctx, scanRiskNotification(job))
-	if len(job.Errors) == 0 {
-		s.notifyRiskIncident(ctx, "risk_scan", true, job.ID, false)
-	}
-	return nil
+func (s *dashboardService) runRiskJob(ctx context.Context, id string) error {
+	return s.runRiskScanJob(ctx, id)
 }
 
 func (s *dashboardService) runRiskScheduler(ctx context.Context) {
@@ -1467,7 +1435,7 @@ func (s *dashboardService) runRiskScheduler(ctx context.Context) {
 				if json.Unmarshal(payload, &job) != nil {
 					continue
 				}
-				if job.State == "pending" || job.State == "running" {
+				if job.State == "pending" || job.State == "running" || job.State == "cancelling" {
 					_ = s.runRiskJob(ctx, job.ID)
 					resumed = true
 					break
@@ -1530,6 +1498,8 @@ func registerRiskControlRoutes(router *gin.Engine, service *dashboardService, ad
 	group.PUT("/users/:id/review", service.riskSaveUserReviewHTTP)
 	group.POST("/assess", service.riskAssessHTTP)
 	group.POST("/scan", service.riskScanHTTP)
+	group.POST("/jobs/:id/cancel", service.riskCancelScanHTTP)
+	group.POST("/jobs/:id/retry", service.riskRetryScanHTTP)
 	group.POST("/actions", service.riskActionHTTP)
 	group.PUT("/actions/:id/note", service.riskActionNoteHTTP)
 	group.POST("/actions/:id/release", service.riskReleaseHTTP)
@@ -1596,6 +1566,7 @@ func (s *dashboardService) riskUpdateConfigHTTP(c *gin.Context) {
 		return
 	}
 	next.Version = current.Version + 1
+	next.AI = normalizeRiskAIConfig(next.AI)
 	if err := validateRiskConfig(next); err != nil {
 		riskHTTPError(c, err)
 		return
@@ -1642,6 +1613,20 @@ func (s *dashboardService) riskHistoryHTTP(prefix string) gin.HandlerFunc {
 				if err := json.Unmarshal(payload, &job); err != nil {
 					riskHTTPError(c, errors.New("invalid job"))
 					return
+				}
+				if job.State == "pending" || job.State == "running" {
+					var signal riskScanCancel
+					if _, err := s.riskModule().get(c.Request.Context(), "scancancel:"+job.ID, &signal); err != nil {
+						riskHTTPError(c, err)
+						return
+					}
+					if signal.RequestedAt > 0 {
+						if job.State == "pending" {
+							job.State = "cancelled"
+						} else {
+							job.State = "cancelling"
+						}
+					}
 				}
 				items = append(items, publicRiskJob(job))
 			} else {
@@ -1721,11 +1706,6 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 			return
 		}
 	}
-	user, err := s.riskModule().user(ctx, id)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
 	end := s.riskModule().now().Unix()
 	events, err := s.riskEvents(ctx, end-30*86400-2*config.WindowSeconds, end)
 	if err != nil {
@@ -1738,9 +1718,16 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 		return
 	}
 	snapshot := newRiskEventSnapshot(events, metadata)
-	start, end := s.clampLogWindow(end-config.WindowSeconds, end)
-	assessment := evaluateRiskEvents(id, start, end, config, associateRiskAttempts(snapshot.userEvents(user), user))
-	appendRiskRelatedEvidence(&assessment, config, snapshot.relatedIndex(start, end))
+	prepared, err := s.prepareRiskScanEvidence(ctx, config, []int64{id}, end, snapshot)
+	if err != nil {
+		riskHTTPError(c, err)
+		return
+	}
+	assessment, err := s.riskRuleAssessment(ctx, id, config, "", end, snapshot, prepared)
+	if err != nil {
+		riskHTTPError(c, err)
+		return
+	}
 	assessment.AI.Status = "not_requested"
 	assessment.SyncState = syncState
 	assessment.AutoEligible = false
@@ -1748,11 +1735,6 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 		assessment.ProposedAction = "review"
 	}
 	assessment.DataNotes = append(assessment.DataNotes, "当前为只读即时分析，不授予自动执行资格；正式审核与扫描仍需同步完成并通过全部处置门槛。")
-	assessment.HistoryComplete, err = snapshot.historyCompleteFor(ctx, s.network, assessment.HistoryCoverageStart)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
 	if syncPending {
 		assessment.HistoryComplete = false
 		assessment.DataNotes = append(assessment.DataNotes, "调用记录正在后台同步，本次即时分析使用最近已提交的事件；同步完成后刷新可获得完整窗口结果。")
@@ -1763,13 +1745,6 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 			assessment.ProposedAction = "review"
 		}
 		assessment.DataNotes = append(assessment.DataNotes, "Historical call coverage does not cover both comparison windows; automatic actions are disabled.")
-	}
-	if user.Role >= 10 {
-		assessment.Whitelisted, assessment.AutoEligible, assessment.ProposedAction = true, false, "observe"
-	}
-	if err := s.attachRiskReview(ctx, &assessment); err != nil {
-		riskHTTPError(c, err)
-		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": assessment})
 }
@@ -1811,8 +1786,12 @@ func (s *dashboardService) riskAssess(c *gin.Context, id int64) {
 
 func (s *dashboardService) riskScanHTTP(c *gin.Context) {
 	var request struct {
-		UserIDs []int64 `json:"user_ids"`
-		DryRun  *bool   `json:"dry_run"`
+		UserIDs     []int64 `json:"user_ids"`
+		DryRun      *bool   `json:"dry_run"`
+		Mode        string  `json:"mode"`
+		WindowStart int64   `json:"window_start"`
+		WindowEnd   int64   `json:"window_end"`
+		GroupID     string  `json:"group_id"`
 	}
 	if err := decodeRiskJSON(c, &request); err != nil {
 		riskHTTPError(c, err)
@@ -1836,7 +1815,7 @@ func (s *dashboardService) riskScanHTTP(c *gin.Context) {
 		riskHTTPError(c, err)
 		return
 	}
-	job, err := s.createRiskScan(ctx, config, request.UserIDs)
+	job, err := s.createRiskScanWithOptions(ctx, config, request.UserIDs, request.Mode, request.WindowStart, request.WindowEnd)
 	if err != nil {
 		riskHTTPError(c, err)
 		return
