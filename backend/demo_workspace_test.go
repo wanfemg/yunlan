@@ -17,6 +17,7 @@ func newWorkspaceDemoTestService(t *testing.T) *dashboardService {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config.DataDir = t.TempDir()
 	service := &dashboardService{config: config, now: func() time.Time {
 		return time.Date(2026, time.November, 20, 12, 0, 0, 0, config.Location)
 	}}
@@ -50,8 +51,12 @@ func TestDemoWorkspaceUsesRealStatisticsPathsWithLocalActionExamples(t *testing.
 			regularUsers++
 		}
 	}
-	if regularUsers != 60 {
-		t.Fatalf("demo contains %d regular users, want 60", regularUsers)
+	if regularUsers != 53 {
+		t.Fatalf("demo contains %d visible regular users, want 53", regularUsers)
+	}
+	deleted, err := service.softDeletedData(ctx)
+	if err != nil || deleted.Count != 7 {
+		t.Fatalf("demo must retain seven cancelled accounts outside management results: %+v %v", deleted, err)
 	}
 	now := service.now().Unix()
 	expectedCalls, expectedLogins := int64(0), int64(0)

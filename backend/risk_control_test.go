@@ -360,6 +360,7 @@ func TestRiskScanSnapshotSeparatesUsersAndPreservesClaimedIdentity(t *testing.T)
 
 func TestRiskHistoryPaginationReachesOlderRecords(t *testing.T) {
 	service := riskTestService()
+	service.config.DataDir = t.TempDir()
 	ctx := context.Background()
 	for index := 0; index < 5; index++ {
 		id := fmt.Sprintf("page-%d", index)
@@ -368,8 +369,8 @@ func TestRiskHistoryPaginationReachesOlderRecords(t *testing.T) {
 		}
 	}
 	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	registerRiskControlRoutes(router, service, "")
+	mainRouter := newRouter(service.config, service)
+	router := loginOwnerTestSession(t, mainRouter).handler(mainRouter)
 	seen := map[string]bool{}
 	for _, offset := range []int{0, 2, 4} {
 		request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/risk/ban-records?limit=2&offset=%d", offset), nil)
@@ -414,6 +415,7 @@ func TestRiskHistoryPaginationReachesOlderRecords(t *testing.T) {
 
 func TestRiskReconciliationNeverWritesUpstream(t *testing.T) {
 	service := riskTestService()
+	service.config.DataDir = t.TempDir()
 	state, calls := riskTestUser(service, 1)
 	ctx := context.Background()
 	result, err := service.performRiskUserAction(ctx, 101, "ban", "reason", "admin", "reconcile")
@@ -427,8 +429,8 @@ func TestRiskReconciliationNeverWritesUpstream(t *testing.T) {
 	}
 	state.AuthVersion++
 	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	registerRiskControlRoutes(router, service, "")
+	mainRouter := newRouter(service.config, service)
+	router := loginOwnerTestSession(t, mainRouter).handler(mainRouter)
 	request := httptest.NewRequest(http.MethodPost, "/api/risk/actions/"+record.ID+"/reconcile",
 		strings.NewReader(`{"reason":"inspect interruption"}`))
 	response := httptest.NewRecorder()
@@ -458,6 +460,7 @@ func TestRiskReconciliationNeverWritesUpstream(t *testing.T) {
 
 func TestRiskAnalysisGETDoesNotRequestPaidAI(t *testing.T) {
 	service := riskTestService()
+	service.config.DataDir = t.TempDir()
 	riskTestUser(service, 1)
 	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -471,8 +474,8 @@ func TestRiskAnalysisGETDoesNotRequestPaidAI(t *testing.T) {
 		t.Fatal(err)
 	}
 	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	registerRiskControlRoutes(router, service, "")
+	mainRouter := newRouter(service.config, service)
+	router := loginOwnerTestSession(t, mainRouter).handler(mainRouter)
 	request := httptest.NewRequest(http.MethodGet, "/api/risk/users/101/analysis", nil)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)

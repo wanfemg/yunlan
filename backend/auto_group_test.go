@@ -12,12 +12,14 @@ import (
 )
 
 func TestAutoGroupDemoPreviewScanAndRevert(t *testing.T) {
-	config := Config{Mode: "demo", Timezone: "Asia/Shanghai", Location: time.FixedZone("CST", 8*60*60)}
+	config := Config{Mode: "demo", DataDir: t.TempDir(), Timezone: "Asia/Shanghai", Location: time.FixedZone("CST", 8*60*60)}
 	service, err := newDashboardService(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(config, service)
+	t.Cleanup(service.Close)
+	mainRouter := newRouter(config, service)
+	router := loginOwnerTestSession(t, mainRouter).handler(mainRouter)
 
 	preview := requestAutoGroup(router, http.MethodGet, "/api/auto-group/preview?page=1&page_size=20", "")
 	if preview.Code != http.StatusOK {

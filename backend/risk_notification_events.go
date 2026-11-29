@@ -364,6 +364,9 @@ func riskNotificationLink(console, kind string, userID int64) string {
 	query := url.Values{"view": {"notifications"}}
 	if kind == "assessment" {
 		query.Set("view", "ai")
+		if userID > 0 {
+			query.Set("user_id", strconv.FormatInt(userID, 10))
+		}
 	} else if kind == "scan_complete" || kind == "scan_failed" {
 		query.Set("view", "ai")
 		query.Set("review", "jobs")
@@ -396,6 +399,7 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 	}
 	site = riskNotificationPlainText(site, 32)
 	first := events[0]
+	footerUserID := int64(0)
 	windowStart, windowEnd, occurredAt := int64(0), int64(0), first.OccurredAt
 	references := make([]string, 0, len(events))
 	for _, event := range events {
@@ -425,6 +429,9 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 			accounts[event.UserID] = true
 		}
 		title = fmt.Sprintf("[%s] %s · %d个账号", prefix, site, len(accounts))
+		if len(accounts) == 1 {
+			footerUserID = first.UserID
+		}
 		outcome = "检测命中，等待人工复核；不代表已封禁。"
 		shown := map[int64]bool{}
 		for _, event := range events {
@@ -446,7 +453,11 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 			if len(reasons) == 0 {
 				reasons = []string{"规则指标需复核"}
 			}
-			lines = append(lines, fmt.Sprintf("- 账号 **#%d** · %s · %s", event.UserID, level, strings.Join(reasons, " / ")))
+			line := fmt.Sprintf("- 账号 **#%d** · %s · %s", event.UserID, level, strings.Join(reasons, " / "))
+			if link := riskNotificationLink(config.ConsoleURL, "assessment", event.UserID); link != "" {
+				line += " · [查看账号](" + link + ")"
+			}
+			lines = append(lines, line)
 		}
 		if len(accounts) > len(shown) {
 			lines = append(lines, fmt.Sprintf("- 其余 %d 个账号请在后台查看", len(accounts)-len(shown)))
@@ -470,7 +481,11 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 			return riskNotificationMessage{}, errors.New("unsupported action notification state")
 		}
 		title = fmt.Sprintf("[%s] %s · 账号#%d", prefix, site, first.UserID)
-		lines = append(lines, fmt.Sprintf("- **账号**：#%d", first.UserID), "- **操作**："+action)
+		account := fmt.Sprintf("- **账号**：#%d", first.UserID)
+		if link := riskNotificationLink(config.ConsoleURL, "assessment", first.UserID); link != "" {
+			account += " · [查看账号](" + link + ")"
+		}
+		lines = append(lines, account, "- **操作**："+action)
 	case "scan_complete", "scan_failed":
 		prefix := "扫描完成"
 		outcome = "本批检测已结束，风险结论以账号评估为准。"
@@ -519,7 +534,7 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 			riskNotificationText(location.String(), 40)))
 	}
 	body = append(body, "**时间**："+riskNotificationTime(occurredAt, location)+" · "+riskNotificationText(location.String(), 40))
-	if link := riskNotificationLink(config.ConsoleURL, kind, first.UserID); link != "" {
+	if link := riskNotificationLink(config.ConsoleURL, kind, footerUserID); link != "" {
 		body = append(body, "[打开风险后台]("+link+")")
 	}
 	body = append(body, "事件 "+riskNotificationEventReference(strings.Join(references, "\n")))

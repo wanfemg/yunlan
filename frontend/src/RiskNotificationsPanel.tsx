@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   Bell, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, Clock3,
   History, KeyRound, LoaderCircle, RefreshCw, Save, Send, ShieldAlert,
@@ -54,13 +55,29 @@ const numbers = new Intl.NumberFormat('zh-CN')
 const stamp = (at?: number) => at ? new Date(at * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无'
 const cloneConfig = (config: NotificationConfig): NotificationConfig => ({ ...config, webhook: '', secret: '', at_mobiles: [...config.at_mobiles] })
 
+function messageContent(text: string) {
+  const content = text.replace(/^#{1,6}\s+.+\n*/, '').replace(/\*\*([^*]+)\*\*/g, '$1')
+  const parts: ReactNode[] = []
+  let offset = 0
+  for (const match of content.matchAll(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g)) {
+    try {
+      const url = new URL(match[2])
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue
+      parts.push(content.slice(offset, match.index), <a key={match.index} href={url.href} className="text-primary underline underline-offset-4">{match[1]}</a>)
+      offset = match.index + match[0].length
+    } catch { /* Invalid destinations remain readable text. */ }
+  }
+  parts.push(content.slice(offset))
+  return parts
+}
+
 function MessagePreview({ title, text, label }: { title: string; text: string; label: string }) {
   return <article className="overflow-hidden rounded-lg border bg-background" aria-label={label}>
     <header className="flex items-start gap-2 border-b bg-muted/20 px-4 py-3">
       <Bell className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
       <h4 className="min-w-0 break-words text-sm font-semibold leading-6">{title}</h4>
     </header>
-    <p className="whitespace-pre-wrap break-words px-4 py-4 text-sm leading-7">{text.replace(/^#{1,6}\s+.+\n*/, '').replace(/\*\*([^*]+)\*\*/g, '$1')}</p>
+    <p className="whitespace-pre-wrap break-words px-4 py-4 text-sm leading-7">{messageContent(text)}</p>
   </article>
 }
 
@@ -268,7 +285,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
       <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="flex items-center gap-2 text-base font-semibold"><History className="h-4 w-4 text-muted-foreground" />通知记录</h3><span className="text-xs text-muted-foreground">{history ? `共 ${numbers.format(history.total)} 条` : '未读取'}</span></div>
       {historyError && <Notice kind="error">{historyError}</Notice>}
       <Table className="min-w-[660px]" containerClassName="scroll-region scroll-region--lg" containerLabel="风险通知投递记录"><TableHeader><TableRow>{['标题 / 时间', '状态', '事件 / 尝试', '详情'].map(value => <TableHead key={value}>{value}</TableHead>)}</TableRow></TableHeader><TableBody>
-        {history?.items.map(item => <TableRow key={item.id}><TableCell className="max-w-md"><p className="break-words text-sm font-medium">{item.title}</p><p className="mt-1 text-xs text-muted-foreground">{stamp(item.created_at)}</p></TableCell><TableCell><Badge variant={item.state === 'sent' ? 'success' : item.state === 'failed' ? 'warning' : 'outline'}>{stateLabels[item.state] ?? item.state}</Badge>{item.next_attempt_at > 0 && item.state !== 'sent' && <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground"><Clock3 className="h-3 w-3" />{stamp(item.next_attempt_at)}</p>}</TableCell><TableCell className="text-xs tabular-nums">{numbers.format(item.event_count)} / {numbers.format(item.attempts)}</TableCell><TableCell className="max-w-md"><details className="text-xs"><summary className="cursor-pointer text-primary">消息与结果</summary><p className="mt-2 whitespace-pre-wrap break-words leading-6">{item.text}</p>{item.last_error && <p className="mt-2 break-words text-amber-700 dark:text-amber-400">{item.last_error}</p>}<p className="mt-2 break-all font-mono text-[11px] text-muted-foreground">{item.id}</p></details>{item.state === 'failed' && <><Button type="button" size="sm" variant="outline" className="mt-2 h-7 text-xs" disabled={disabled || dirty || demo || item.revision !== saved?.revision} onClick={() => void retry(item.id)}>{busy === `retry:${item.id}` ? <LoaderCircle className="mr-1.5 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1.5 h-3 w-3" />}重试此消息</Button>{saved && item.revision !== saved.revision && <p className="mt-1 text-xs text-muted-foreground">配置已变化，旧消息不转投。</p>}</>}</TableCell></TableRow>)}
+        {history?.items.map(item => <TableRow key={item.id}><TableCell className="max-w-md"><p className="break-words text-sm font-medium">{item.title}</p><p className="mt-1 text-xs text-muted-foreground">{stamp(item.created_at)}</p></TableCell><TableCell><Badge variant={item.state === 'sent' ? 'success' : item.state === 'failed' ? 'warning' : 'outline'}>{stateLabels[item.state] ?? item.state}</Badge>{item.next_attempt_at > 0 && item.state !== 'sent' && <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground"><Clock3 className="h-3 w-3" />{stamp(item.next_attempt_at)}</p>}</TableCell><TableCell className="text-xs tabular-nums">{numbers.format(item.event_count)} / {numbers.format(item.attempts)}</TableCell><TableCell className="max-w-md"><details className="text-xs"><summary className="cursor-pointer text-primary">消息与结果</summary><p className="mt-2 whitespace-pre-wrap break-words leading-6">{messageContent(item.text)}</p>{item.last_error && <p className="mt-2 break-words text-amber-700 dark:text-amber-400">{item.last_error}</p>}<p className="mt-2 break-all font-mono text-[11px] text-muted-foreground">{item.id}</p></details>{item.state === 'failed' && <><Button type="button" size="sm" variant="outline" className="mt-2 h-7 text-xs" disabled={disabled || dirty || demo || item.revision !== saved?.revision} onClick={() => void retry(item.id)}>{busy === `retry:${item.id}` ? <LoaderCircle className="mr-1.5 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1.5 h-3 w-3" />}重试此消息</Button>{saved && item.revision !== saved.revision && <p className="mt-1 text-xs text-muted-foreground">配置已变化，旧消息不转投。</p>}</>}</TableCell></TableRow>)}
         {!history?.items.length && <TableRow><TableCell colSpan={4} className="h-28 text-center text-sm text-muted-foreground">{historyLoading ? '正在读取通知记录…' : historyError ? '记录读取失败' : '尚无通知记录'}</TableCell></TableRow>}
       </TableBody></Table>
       <div className="flex items-center justify-end gap-2 text-xs text-muted-foreground"><Button type="button" size="icon" variant="outline" className="h-8 w-8" aria-label="上一页通知" title="上一页" disabled={historyLoading || page <= 1} onClick={() => setPage(value => value - 1)}><ChevronLeft className="h-4 w-4" /></Button><span>{page} / {Math.max(1, Math.ceil((history?.total ?? 0) / PAGE_SIZE))}</span><Button type="button" size="icon" variant="outline" className="h-8 w-8" aria-label="下一页通知" title="下一页" disabled={historyLoading || !history || page * PAGE_SIZE >= history.total} onClick={() => setPage(value => value + 1)}><ChevronRight className="h-4 w-4" /></Button></div>

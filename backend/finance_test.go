@@ -81,6 +81,7 @@ func newFinanceTestRouter(t *testing.T, upstream string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config.DataDir = t.TempDir()
 	config.StaticDir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(config.StaticDir, "index.html"), []byte("<main>站长后台</main>"), 0600); err != nil {
 		t.Fatal(err)
@@ -140,6 +141,7 @@ func TestFinanceProxyPreservesFinanceContract(t *testing.T) {
 	}))
 	defer upstream.Close()
 	router := newFinanceTestRouter(t, upstream.URL)
+	owner := loginOwnerTestSession(t, router)
 	tests := []struct {
 		method, target, contentType, body string
 		status                            int
@@ -158,11 +160,12 @@ func TestFinanceProxyPreservesFinanceContract(t *testing.T) {
 				body = strings.NewReader(`{"password":"example"}`)
 			}
 			request := httptest.NewRequest(tc.method, tc.target, body)
-			request.Header.Set("Authorization", "Bearer site-admin-token")
+			request.Header.Set("Authorization", "Bearer client-supplied-token")
 			request.Header.Add(financeProxyHeader, "client-supplied")
 			request.Header.Add(financeProxyHeader, "another-client-value")
 			request.Header.Add("Cookie", "dashboard_session=dashboard-token; notifier_session=finance-token")
 			request.Header.Add("Cookie", "analytics=analytics-token")
+			owner.authorize(request)
 			request.Header.Set("Forwarded", "for=198.51.100.1")
 			request.Header.Set("X-Forwarded-For", "198.51.100.1")
 			request.Header.Set("X-Forwarded-Host", "example.invalid")
@@ -192,7 +195,7 @@ func TestFinanceProxyPreservesFinanceContract(t *testing.T) {
 	}
 }
 
-func TestFinanceDoesNotRequireSiteAdmin(t *testing.T) {
+func TestFinanceRequiresSharedOwnerSession(t *testing.T) {
 	var reached []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = append(reached, r.URL.Path)
@@ -204,6 +207,40 @@ func TestFinanceDoesNotRequireSiteAdmin(t *testing.T) {
 		method, path, authorization string
 		code                        int
 	}{
+		{http.MethodGet, "/finance/", "", http.StatusSeeOther},
+		{http.MethodGet, "/finance/static/app.js", "", http.StatusUnauthorized},
+		{http.MethodGet, "/finance/api/session", "", http.StatusUnauthorized},
+		{http.MethodGet, "/finance/api/orders/export.csv", "", http.StatusUnauthorized},
+		{http.MethodPost, "/finance/api/config", "", http.StatusUnauthorized},
+		{http.MethodGet, "/finance/api/finance/summary", "Bearer wrong-token", http.StatusUnauthorized},
+	} {
+		request := httptest.NewRequest(tc.method, tc.path, nil)
+		request.Header.Set("Authorization", tc.authorization)
+		request.Header.Set(financeProxyHeader, testFinanceProxyKey)
+		request.AddCookie(&http.Cookie{Name: "notifier_session", Value: "old-cookie"})
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != tc.code || len(reached) != 0 {
+			t.Fatalf("untrusted %s %s returned %d and reached %v", tc.method, tc.path, response.Code, reached)
+		}
+		if tc.code == http.StatusSeeOther && response.Header().Get("Location") != "/login?redirect=%2Fmoney" {
+			t.Fatalf("finance did not redirect to the shared owner login: %v", response.Header())
+		}
+	}
+
+	owner := loginOwnerTestSession(t, router)
+	withoutCSRF := httptest.NewRequest(http.MethodPost, "/finance/api/config", nil)
+	withoutCSRF.AddCookie(owner.cookie)
+	denied := httptest.NewRecorder()
+	router.ServeHTTP(denied, withoutCSRF)
+	if denied.Code != http.StatusForbidden || len(reached) != 0 {
+		t.Fatalf("finance write bypassed session CSRF: %d %v", denied.Code, reached)
+	}
+
+	for _, tc := range []struct {
+		method, path, authorization string
+		code                        int
+	}{
 		{"GET", "/finance/", "", 200},
 		{"GET", "/finance/static/app.js", "", 200},
 		{"GET", "/finance/api/session", "", 200},
@@ -211,13 +248,14 @@ func TestFinanceDoesNotRequireSiteAdmin(t *testing.T) {
 		{"POST", "/finance/api/config", "", 200},
 		{"GET", "/finance/api/finance/summary", "", 200},
 		{"GET", "/finance/api/finance/summary", "Bearer wrong-token", 200},
-		{"POST", "/finance/api/login", "Bearer site-admin-token", 404},
-		{"POST", "/finance/api/logout", "Bearer site-admin-token", 404},
+		{"POST", "/finance/api/login", "", 404},
+		{"POST", "/finance/api/logout", "", 404},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.Header.Set("Authorization", tc.authorization)
 		req.Header.Set(financeProxyHeader, testFinanceProxyKey)
 		req.Header.Set("Cookie", "notifier_session=old-cookie")
+		owner.authorize(req)
 		result := httptest.NewRecorder()
 		router.ServeHTTP(result, req)
 		if result.Code != tc.code {
@@ -242,9 +280,13 @@ func TestFinanceUnavailableIsolated(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			router := newFinanceTestRouter(t, tc.upstream)
+			owner := loginOwnerTestSession(t, router)
 			request := func(method, target string) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(method, target, nil)
 				r.Header.Set("Accept", "text/html")
+				if strings.HasPrefix(target, "/finance") {
+					owner.authorize(r)
+				}
 				result := httptest.NewRecorder()
 				router.ServeHTTP(result, r)
 				return result
@@ -266,7 +308,7 @@ func TestFinanceUnavailableIsolated(t *testing.T) {
 			}
 			for _, target := range []string{"/finance/api/session", "/finance/static/app.js", "/finance/favicon.ico"} {
 				req := httptest.NewRequest(http.MethodGet, target, nil)
-				req.Header.Set("Authorization", "Bearer site-admin-token")
+				owner.authorize(req)
 				req.Header.Set("Accept", "text/html")
 				result := httptest.NewRecorder()
 				router.ServeHTTP(result, req)

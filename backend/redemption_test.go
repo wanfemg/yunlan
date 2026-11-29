@@ -42,11 +42,20 @@ func redemptionTestService(mode string) *dashboardService {
 	}
 }
 
-func redemptionTestRouter(s *dashboardService, token string) *gin.Engine {
+func redemptionTestRouter(t *testing.T, s *dashboardService, token string) http.Handler {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	registerRedemptionRoutes(router, s, token)
-	return router
+	if token != "" {
+		router := gin.New()
+		registerRedemptionRoutes(router, s, token)
+		return router
+	}
+	if s.config.Mode == "live" {
+		s.config.NewAPIUpstream = ownerTestNewAPIUpstream(t)
+	}
+	s.config.DataDir = t.TempDir()
+	router := newRouter(s.config, s)
+	return loginOwnerTestSession(t, router).handler(router)
 }
 
 func redemptionTestRequest(t *testing.T, router http.Handler, body, authorization string) (*httptest.ResponseRecorder, redemptionTestResponse) {
@@ -90,7 +99,7 @@ func redemptionTestAssertFailure(t *testing.T, response *httptest.ResponseRecord
 
 func TestRedemptionRoutesRequireAdminToken(t *testing.T) {
 	s := redemptionTestService("demo")
-	router := redemptionTestRouter(s, "secret")
+	router := redemptionTestRouter(t, s, "secret")
 	for _, authorization := range []string{"", "Bearer wrong", "Basic secret", "Bearer secret extra"} {
 		t.Run(authorization, func(t *testing.T) {
 			response, _ := redemptionTestRequest(t, router, `{"name":"test","count":1,"fixed_amount":1}`, authorization)
@@ -107,7 +116,22 @@ func TestRedemptionRoutesRequireAdminToken(t *testing.T) {
 
 func TestRedemptionRouteRegisteredInMainRouter(t *testing.T) {
 	s := redemptionTestService("demo")
-	response, body := redemptionTestRequest(t, newRouter(s.config, s), `{"name":"test","count":1,"fixed_amount":1}`, "")
+	s.config.DataDir = t.TempDir()
+	router := newRouter(s.config, s)
+	payload := `{"name":"test","count":1,"fixed_amount":1}`
+	if response, _ := redemptionTestRequest(t, router, payload, ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous redemption generation returned %d", response.Code)
+	}
+	owner := loginOwnerTestSession(t, router)
+	request := httptest.NewRequest(http.MethodPost, "/api/redemptions/generate", strings.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(owner.cookie)
+	denied := httptest.NewRecorder()
+	router.ServeHTTP(denied, request)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("redemption generation without CSRF returned %d", denied.Code)
+	}
+	response, body := redemptionTestRequest(t, owner.handler(router), payload, "")
 	if response.Code != http.StatusOK || !body.Success {
 		t.Fatalf("main router response = %d %s", response.Code, response.Body.String())
 	}
@@ -120,7 +144,7 @@ func TestRedemptionDemoPreviewUsesConfiguredQuotaAndNeverTouchesDatabase(t *test
 	s.management = queryDB{db: redemptionTestOpenDB(t, state), driver: "mysql"}
 	payload := redemptionTestPayload()
 	payload["key_prefix"] = "春日"
-	response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+	response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 	if response.Code != http.StatusOK || !body.Success || body.Data.Persisted || body.Data.Mode != "demo" {
 		t.Fatalf("demo response = %d %s", response.Code, response.Body.String())
 	}
@@ -146,7 +170,7 @@ func TestRedemptionGenerationAcceptsCountNameAndPrefixBoundaries(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			payload := redemptionTestPayload()
 			payload["count"], payload["name"], payload["key_prefix"] = test.count, "  "+strings.Repeat("兑", 20)+"  ", test.prefix
-			response, body := redemptionTestRequest(t, redemptionTestRouter(redemptionTestService("demo"), ""), redemptionTestJSON(t, payload), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, redemptionTestService("demo"), ""), redemptionTestJSON(t, payload), "")
 			if response.Code != http.StatusOK || !body.Success || body.Data.Count != test.count || len(body.Data.Quotas) != test.count || len(body.Data.Keys) != test.count {
 				t.Fatalf("generation response = %d %s", response.Code, response.Body.String())
 			}
@@ -221,13 +245,13 @@ func TestRedemptionGenerationRejectsInvalidRequests(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			payload := redemptionTestPayload()
 			test.modify(payload)
-			response, body := redemptionTestRequest(t, redemptionTestRouter(redemptionTestService("demo"), ""), redemptionTestJSON(t, payload), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, redemptionTestService("demo"), ""), redemptionTestJSON(t, payload), "")
 			redemptionTestAssertFailure(t, response, body, http.StatusBadRequest)
 		})
 	}
 	for _, malformed := range []string{"", "{", `[]`, `{"name":"test","count":"1","fixed_amount":1}`} {
 		t.Run("malformed "+malformed, func(t *testing.T) {
-			response, body := redemptionTestRequest(t, redemptionTestRouter(redemptionTestService("demo"), ""), malformed, "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, redemptionTestService("demo"), ""), malformed, "")
 			redemptionTestAssertFailure(t, response, body, http.StatusBadRequest)
 		})
 	}
@@ -275,7 +299,7 @@ func TestRedemptionQuotaRoundingRandomRangeAndWalletLimit(t *testing.T) {
 			for key, value := range test.parameters {
 				payload[key] = value
 			}
-			response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 			if test.status != http.StatusOK {
 				redemptionTestAssertFailure(t, response, body, test.status)
 				return
@@ -304,7 +328,7 @@ func TestRedemptionRawDecimalPrecisionRejectsRoundingAndOrderingLoss(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			s := redemptionTestService("demo")
 			s.config.QuotaPerUnit = test.rate
-			response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), test.body, "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), test.body, "")
 			redemptionTestAssertFailure(t, response, body, http.StatusBadRequest)
 		})
 	}
@@ -317,7 +341,7 @@ func TestRedemptionExpirationUsesConfiguredLocationAndFrozenClock(t *testing.T) 
 		t.Run(date, func(t *testing.T) {
 			payload := redemptionTestPayload()
 			payload["expire_mode"], payload["expire_date"] = "date", date
-			response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 			if response.Code != http.StatusOK || !body.Success || body.Data.ExpiredTime != want {
 				t.Fatalf("expiration = %d %s, want timestamp %d", response.Code, response.Body.String(), want)
 			}
@@ -325,12 +349,12 @@ func TestRedemptionExpirationUsesConfiguredLocationAndFrozenClock(t *testing.T) 
 	}
 	payload := redemptionTestPayload()
 	payload["expire_mode"], payload["expire_date"] = "date", "2026-12-01"
-	response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+	response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 	if response.Code != http.StatusOK || body.Data.ExpiredTime != time.Date(2026, time.December, 1, 0, 0, 0, 0, s.config.Location).Unix() {
 		t.Fatalf("date-only expiration = %d %s", response.Code, response.Body.String())
 	}
 	payload["expire_mode"], payload["expire_days"] = "days", 2
-	response, body = redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+	response, body = redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 	if response.Code != http.StatusOK || body.Data.ExpiredTime != s.now().Unix()+2*86400 {
 		t.Fatalf("days expiration = %d %s", response.Code, response.Body.String())
 	}
@@ -338,7 +362,7 @@ func TestRedemptionExpirationUsesConfiguredLocationAndFrozenClock(t *testing.T) 
 
 func TestRedemptionLiveMissingManagementDatabase(t *testing.T) {
 	s := redemptionTestService("live")
-	response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, redemptionTestPayload()), "")
+	response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, redemptionTestPayload()), "")
 	redemptionTestAssertFailure(t, response, body, http.StatusServiceUnavailable)
 }
 
@@ -372,7 +396,7 @@ func TestRedemptionLivePersistsOneParameterizedBatchInManagementTransaction(t *t
 			}
 			payload := redemptionTestPayload()
 			payload["name"], payload["key_prefix"], payload["expire_mode"], payload["expire_days"] = "  测试'批次  ", "x'", "days", 1
-			response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, payload), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, payload), "")
 			if response.Code != http.StatusOK || !body.Success || !body.Data.Persisted || body.Data.Mode != "live" {
 				t.Fatalf("live result = %d %s", response.Code, response.Body.String())
 			}
@@ -427,7 +451,7 @@ func TestRedemptionLiveTransactionFailuresNeverReturnKeys(t *testing.T) {
 			s := redemptionTestService("live")
 			state := test.state
 			s.management = queryDB{db: redemptionTestOpenDB(t, &state), driver: "mysql"}
-			response, body := redemptionTestRequest(t, redemptionTestRouter(s, ""), redemptionTestJSON(t, redemptionTestPayload()), "")
+			response, body := redemptionTestRequest(t, redemptionTestRouter(t, s, ""), redemptionTestJSON(t, redemptionTestPayload()), "")
 			redemptionTestAssertFailure(t, response, body, http.StatusServiceUnavailable)
 			if strings.Contains(response.Body.String(), "sensitive-db-error") || strings.Contains(response.Body.String(), "secret") {
 				t.Fatalf("failed response exposes database details: %s", response.Body.String())

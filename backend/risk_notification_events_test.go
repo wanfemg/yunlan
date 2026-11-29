@@ -32,6 +32,51 @@ func notificationEventRecords(t *testing.T, service *dashboardService) []riskNot
 	return records
 }
 
+func TestRiskNotificationEventsLinksLocateAccountsWithoutMisroutingDigests(t *testing.T) {
+	config := defaultRiskNotificationConfig()
+	config.ConsoleURL = "https://admin.example.com"
+	first := riskNotificationEvent{
+		ID: "assessment:account-42", Kind: "assessment", UserID: 42,
+		Level: "high", OccurredAt: 1800000000,
+	}
+	message, err := renderRiskNotification(config, []riskNotificationEvent{first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountLink := "https://admin.example.com/risk?user_id=42&view=ai"
+	if !strings.Contains(message.Text, "[打开风险后台]("+accountLink+")") {
+		t.Fatalf("single-account alert does not locate its account: %s", message.Text)
+	}
+
+	second := first
+	second.ID, second.UserID = "assessment:account-43", 43
+	message, err = renderRiskNotification(config, []riskNotificationEvent{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{accountLink, "https://admin.example.com/risk?user_id=43&view=ai"} {
+		if !strings.Contains(message.Text, "]("+link+")") {
+			t.Fatalf("digest account cannot be opened independently: %s", message.Text)
+		}
+	}
+	if !strings.Contains(message.Text, "[打开风险后台](https://admin.example.com/risk?view=ai)") {
+		t.Fatal("multi-account digest footer incorrectly selects one account")
+	}
+
+	action := riskNotificationEvent{
+		ID: "action:account-42", Kind: "action", UserID: 42,
+		Action: "ban", State: "verified", OccurredAt: first.OccurredAt,
+	}
+	message, err = renderRiskNotification(config, []riskNotificationEvent{action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(message.Text, "]("+accountLink+")") ||
+		!strings.Contains(message.Text, "[打开风险后台](https://admin.example.com/risk?ban_view=history&view=actions)") {
+		t.Fatalf("action alert lost its account or action-history destination: %s", message.Text)
+	}
+}
+
 func TestRiskNotificationEventsRenderClearBoundedRiskDigest(t *testing.T) {
 	config := defaultRiskNotificationConfig()
 	config.SiteName, config.Timezone, config.ConsoleURL = "示例站点", "Asia/Shanghai", "https://admin.example.com"
@@ -350,7 +395,7 @@ func TestRiskNotificationEventsReplayHonorsKeysetBatchAndDoesNotSendInDemo(t *te
 
 func TestRiskNotificationEventsConsoleLinksUseSupportedViews(t *testing.T) {
 	tests := map[string][]string{
-		"assessment":    {"view=ai"},
+		"assessment":    {"view=ai", "user_id=101"},
 		"scan_complete": {"view=ai", "review=jobs"},
 		"action":        {"view=actions", "ban_view=history"},
 		"system_fault":  {"view=notifications"},
@@ -362,7 +407,7 @@ func TestRiskNotificationEventsConsoleLinksUseSupportedViews(t *testing.T) {
 				t.Fatalf("notification link misses supported destination %s: %s", fragment, link)
 			}
 		}
-		if strings.Contains(link, "view=review") || strings.Contains(link, "user_id=") {
+		if strings.Contains(link, "view=review") || kind != "assessment" && strings.Contains(link, "user_id=") {
 			t.Fatalf("notification claims an unsupported detail link: %s", link)
 		}
 	}

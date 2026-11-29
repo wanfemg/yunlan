@@ -23,11 +23,14 @@ func TestRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	config.StaticDir = staticDir
+	config.DataDir = t.TempDir()
 	service, err := newDashboardService(config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(service.Close)
 	demo := newRouter(config, service)
+	demoOwner := loginOwnerTestSession(t, demo).handler(demo)
 	config.AdminToken = "known-token"
 	secured := newRouter(config, service)
 	tests := []struct {
@@ -37,7 +40,8 @@ func TestRouter(t *testing.T) {
 	}{
 		{"public health", "/api/health", "", "application/json", `"status":"ok"`, secured, http.StatusOK},
 		{"public meta", "/api/meta", "", "application/json", `"auth_required":true`, secured, http.StatusOK},
-		{"demo without token", "/api/dashboard?period=7d", "", "application/json", `"mode":"demo"`, demo, http.StatusOK},
+		{"demo without owner session", "/api/dashboard?period=7d", "", "application/json", `"error"`, demo, http.StatusUnauthorized},
+		{"demo owner without API token", "/api/dashboard?period=7d", "", "application/json", `"mode":"demo"`, demoOwner, http.StatusOK},
 		{"empty token", "/api/dashboard?period=7d", "", "application/json", `"error"`, secured, http.StatusUnauthorized},
 		{"wrong token", "/api/dashboard?period=7d", "Bearer wrong-token", "application/json", `"error"`, secured, http.StatusUnauthorized},
 		{"wrong scheme", "/api/dashboard?period=7d", "Basic known-token", "application/json", `"error"`, secured, http.StatusUnauthorized},

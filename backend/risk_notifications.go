@@ -210,11 +210,13 @@ func (s *dashboardService) riskNotificationRecords(ctx context.Context) ([]riskN
 	}
 	payloads := make([]json.RawMessage, 0, len(index.IDs))
 	wanted := make(map[string]bool, len(index.IDs))
-	for _, id := range index.IDs {
+	order := make(map[string]int, len(index.IDs))
+	for position, id := range index.IDs {
 		if len(id) > 96 || !strings.HasPrefix(id, "notification-") || wanted[id] {
 			return nil, riskFailure(http.StatusServiceUnavailable, "通知队列索引无效。")
 		}
 		wanted[id] = true
+		order[id] = position
 	}
 	if store.service.config.Mode == "demo" {
 		store.mu.Lock()
@@ -263,7 +265,7 @@ func (s *dashboardService) riskNotificationRecords(ctx context.Context) ([]riskN
 		if records[i].CreatedAt != records[j].CreatedAt {
 			return records[i].CreatedAt < records[j].CreatedAt
 		}
-		return records[i].ID < records[j].ID
+		return order[records[i].ID] < order[records[j].ID]
 	})
 	return records, nil
 }
@@ -616,6 +618,29 @@ func (s *dashboardService) processRiskNotification(ctx context.Context) error {
 			}
 			return records[i].CreatedAt < records[j].CreatedAt
 		})
+		faultStates := map[string]string{}
+		blockedRecoveries := map[string]string{}
+		for _, record := range records {
+			if record.Revision != config.Revision || record.Fingerprint != notificationFingerprint(config) {
+				continue
+			}
+			for _, event := range record.Events {
+				if event.FaultKey == "" {
+					continue
+				}
+				if event.Recovered {
+					if state := faultStates[event.FaultKey]; state != "sent" {
+						if state == "" {
+							// Pruned history cannot prove a confirmed fault receipt.
+							state = "unknown"
+						}
+						blockedRecoveries[record.ID] = state
+					}
+				} else {
+					faultStates[event.FaultKey] = record.State
+				}
+			}
+		}
 		if now-delivery.LastDispatchAt < 6 {
 			return nil
 		}
@@ -643,24 +668,60 @@ func (s *dashboardService) processRiskNotification(ctx context.Context) error {
 			if record.State == "attempt" && now-record.LastAttemptAt < 60 || record.NextAttemptAt > now {
 				continue
 			}
+			if state := blockedRecoveries[record.ID]; state != "" {
+				if state == "unknown" || notificationTerminal(state) {
+					record.State, record.UpdatedAt, record.NextAttemptAt = "skipped", now, 0
+					record.LastError = "无法核实原异常提醒的成功回执，未发送恢复提醒。"
+					if err := store.put(ctx, riskNotificationPrefix+record.ID, record); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			updates := map[string]any{}
 			if record.Kind == "assessment" {
+				policy, err := store.config(ctx)
+				if err != nil {
+					return err
+				}
 				events := make([]riskNotificationEvent, 0, len(record.Events))
 				for _, event := range record.Events {
+					withdrawn := event.WindowStart < s.logReadStart()
+					if !withdrawn && strings.HasPrefix(event.ID, "assessment:") {
+						var assessment riskAssessment
+						found, err := store.get(ctx, event.ID, &assessment)
+						if err != nil {
+							return err
+						}
+						if found && (assessment.RuleVersion != policy.Version || assessment.DetectionRevision != riskDetectionRevision) {
+							withdrawn = true
+						}
+					}
+					key := "notification:dedup:" + notificationDigest("user:"+strconv.FormatInt(event.UserID, 10))
 					var current riskNotificationDedup
-					_, err := store.get(ctx, "notification:dedup:"+notificationDigest("user:"+strconv.FormatInt(event.UserID, 10)), &current)
+					_, err := store.get(ctx, key, &current)
 					if err != nil {
 						return err
 					}
-					if current.Active && current.Revision == record.Revision && current.Fingerprint == record.Fingerprint &&
-						current.Generation == record.UserGenerations[strconv.FormatInt(event.UserID, 10)] {
+					matches := current.Active && current.Revision == record.Revision && current.Fingerprint == record.Fingerprint &&
+						current.Generation == record.UserGenerations[strconv.FormatInt(event.UserID, 10)]
+					if withdrawn {
+						if matches && current.OutboxID == record.ID {
+							current.Active = false
+							updates[key] = current
+						}
+						continue
+					}
+					if matches {
 						events = append(events, event)
 					}
 				}
 				record.Events = events
 				if len(events) == 0 {
 					record.State, record.UpdatedAt, record.NextAttemptAt = "skipped", now, 0
-					record.LastError = "最新评估已解除风险，未发送旧提醒。"
-					if err := store.put(ctx, riskNotificationPrefix+record.ID, record); err != nil {
+					record.LastError = "最新评估、复核或检测配置已变化，未发送旧提醒。"
+					updates[riskNotificationPrefix+record.ID] = record
+					if err := store.putMany(ctx, updates); err != nil {
 						return err
 					}
 					continue
@@ -674,9 +735,8 @@ func (s *dashboardService) processRiskNotification(ctx context.Context) error {
 			record.State, record.LastAttemptAt, record.UpdatedAt = "attempt", now, now
 			record.Attempts++
 			delivery.LastDispatchAt = now
-			if err := store.putMany(ctx, map[string]any{
-				riskNotificationPrefix + record.ID: record, riskNotificationStateKey: delivery,
-			}); err != nil {
+			updates[riskNotificationPrefix+record.ID], updates[riskNotificationStateKey] = record, delivery
+			if err := store.putMany(ctx, updates); err != nil {
 				return err
 			}
 			selected = &record
@@ -870,12 +930,9 @@ func (s *dashboardService) riskNotificationHistoryHTTP(c *gin.Context) {
 		riskHTTPError(c, err)
 		return
 	}
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].CreatedAt != records[j].CreatedAt {
-			return records[i].CreatedAt > records[j].CreatedAt
-		}
-		return records[i].ID > records[j].ID
-	})
+	for first, last := 0, len(records)-1; first < last; first, last = first+1, last-1 {
+		records[first], records[last] = records[last], records[first]
+	}
 	items := []gin.H{}
 	for _, record := range records[min(offset, len(records)):min(offset+limit, len(records))] {
 		items = append(items, publicRiskNotificationOutbox(record))

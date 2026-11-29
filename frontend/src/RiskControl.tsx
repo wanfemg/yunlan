@@ -522,6 +522,9 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     const initial = new URLSearchParams(window.location.search).get('user_id') ?? ''
     return /^[1-9][0-9]*$/.test(initial) && Number.isSafeInteger(Number(initial)) ? initial : ''
   })
+  const analysisUser = useRef(userID)
+  const deepLinkUser = useRef(tab === 'ai' ? userID : '')
+  const deepLinkApplied = useRef<number | null>(null)
   const [assessment, setAssessment] = useState<Assessment | null>(null)
   const [assessmentUsesAI, setAssessmentUsesAI] = useState(false)
   const [detail, setDetail] = useState<RecordDetail | null>(null)
@@ -769,6 +772,13 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   }, [focusWhitelist, configExpanded])
 
   useEffect(() => {
+    if (UI_PREVIEW_ONLY || !config || configLoading || tab !== 'ai' || !deepLinkUser.current ||
+      analysisUser.current !== deepLinkUser.current || deepLinkApplied.current === tokenVersion) return
+    deepLinkApplied.current = tokenVersion
+    void analyze(false)
+  }, [config, configLoading, tab, tokenVersion])
+
+  useEffect(() => {
     if (UI_PREVIEW_ONLY) return
     if (!tracking || !trackedJob?.id) return
     const controller = new AbortController()
@@ -915,6 +925,18 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     setAIError('')
   }
 
+  function changeAnalysisUser(value: string) {
+    analysisUser.current = value
+    setUserID(value)
+    setAssessment(null)
+    setAssessmentUsesAI(false)
+    if (busy === 'analysis' || busy === 'assess') {
+      operation.current?.abort()
+      operation.current = null
+      setBusy('')
+    }
+  }
+
   async function analyze(useAI: boolean, selectedUser?: number) {
     if (UI_PREVIEW_ONLY) return
     let id: number
@@ -922,7 +944,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       const ids = parseIDs(selectedUser == null ? userID : String(selectedUser))
       if (ids.length !== 1) throw new Error('填写一个账号 ID 后再执行评估。')
       id = ids[0]
-      if (selectedUser != null) setUserID(String(selectedUser))
+      if (selectedUser != null) changeAnalysisUser(String(selectedUser))
     } catch (cause) {
       setError(report(cause))
       return
@@ -931,7 +953,8 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       const value = useAI
         ? await requestJSON<Assessment>('/api/risk/assess', { method: 'POST', body: JSON.stringify({ user_id: id }) }, signal)
         : await requestJSON<Assessment>(`/api/risk/users/${id}/analysis`, {}, signal)
-      if (signal.aborted) return
+      if (signal.aborted || Number(analysisUser.current) !== id) return
+      if (value.user_id !== id) throw new Error('账号分析返回了其他账号的数据，请重新查询。')
       setAssessment(value)
       setAssessmentUsesAI(useAI)
       if (useAI) setRevision(value => value + 1)
@@ -1316,7 +1339,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   }
 
   function renderAssessmentResult() {
-    if (!assessment) return null
+    if (!assessment || assessment.user_id !== Number(userID)) return null
     return <Card className="border-2 border-primary/20 shadow-lg">
       <CardHeader className="border-b bg-primary/5 pb-3">
         <div className="flex items-center justify-between gap-3">
@@ -1430,7 +1453,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           <div className="rc-pagination border-t px-4 py-4"><span className="text-sm text-muted-foreground">共 {count(candidates?.total)} 位用户</span><div className="flex items-center gap-2"><Button variant="outline" size="sm" type="button" disabled={mutationBlocked || candidateLoading || candidatePage <= 1} onClick={() => setCandidatePage(value => value - 1)}>上一页</Button><span className="text-sm">{candidatePage} / {Math.max(1, Math.ceil((candidates?.total ?? 0) / PAGE_SIZE))}</span><Button variant="outline" size="sm" type="button" disabled={mutationBlocked || candidateLoading || !candidates?.has_more} onClick={() => setCandidatePage(value => value + 1)}>下一页</Button></div></div>
         </CardContent></Card>
         <Card className="overflow-hidden"><CardHeader className="border-b py-4"><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-lg">审查记录</CardTitle><div className="inline-flex rounded-lg border bg-muted/40 p-1" role="group" aria-label="审查记录类型">{(['assessments', 'jobs'] as const).map(kind => <Button key={kind} size="sm" type="button" variant={reviewTab === kind ? 'default' : 'ghost'} className="h-8" aria-pressed={reviewTab === kind} onClick={() => chooseReview(kind)}>{historyLabels[kind]}</Button>)}</div></div><p className="text-xs text-muted-foreground">账号评估是一名用户的检测结论；扫描批次记录一组账号的执行进度与结果。</p></CardHeader><CardContent className="p-0">{renderHistoryTable()}</CardContent></Card>
-        <Card><CardContent className="space-y-4 pt-5"><div><h3 className="text-sm font-semibold">按账号查询</h3><p className="mt-1 text-xs text-muted-foreground">查看当前规则分析不会调用模型；发起审核会保存一条账号评估。</p></div><form className="rc-analyze-form" onSubmit={event => { event.preventDefault(); void analyze(false) }}><label className="rc-field rc-user-field"><span>账号 ID</span><Input inputMode="numeric" pattern="[0-9]+" placeholder="输入账号 ID" value={userID} onChange={event => setUserID(event.target.value)} required /></label><Button variant="outline" size="sm" type="submit" disabled={mutationBlocked || !userID.trim()}><Search className="mr-2 h-4 w-4" />查看分析</Button><Button size="sm" type="button" disabled={mutationBlocked || !userID.trim()} onClick={() => void analyze(true)}><ShieldAlert className="mr-2 h-4 w-4" />{config?.ai.enabled ? '发起 AI 审核' : '发起规则审核'}</Button></form></CardContent></Card>
+        <Card><CardContent className="space-y-4 pt-5"><div><h3 className="text-sm font-semibold">按账号查询</h3><p className="mt-1 text-xs text-muted-foreground">查看当前规则分析不会调用模型；发起审核会保存一条账号评估。</p></div><form className="rc-analyze-form" onSubmit={event => { event.preventDefault(); void analyze(false) }}><label className="rc-field rc-user-field"><span>账号 ID</span><Input inputMode="numeric" pattern="[0-9]+" placeholder="输入账号 ID" value={userID} onChange={event => changeAnalysisUser(event.target.value)} required /></label><Button variant="outline" size="sm" type="submit" disabled={mutationBlocked || !userID.trim()}><Search className="mr-2 h-4 w-4" />查看分析</Button><Button size="sm" type="button" disabled={mutationBlocked || !userID.trim()} onClick={() => void analyze(true)}><ShieldAlert className="mr-2 h-4 w-4" />{config?.ai.enabled ? '发起 AI 审核' : '发起规则审核'}</Button></form></CardContent></Card>
         {renderAssessmentResult()}
       </TabsContent>
       <TabsContent value="ip" className="mt-0"><RiskIPMonitor tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} /></TabsContent>
