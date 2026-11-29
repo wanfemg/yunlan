@@ -13,11 +13,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,6 +33,8 @@ type ownerNewAPIClient struct {
 type ownerNewAPIEnvelope struct {
 	Success bool            `json:"success"`
 	Data    json.RawMessage `json:"data"`
+	Message json.RawMessage `json:"message"`
+	Error   json.RawMessage `json:"error"`
 }
 type ownerUpstreamResult struct {
 	AccessToken         string         `json:"access_token"`
@@ -110,7 +114,8 @@ func (client *ownerNewAPIClient) request(ctx context.Context, method, path strin
 	if response.StatusCode == http.StatusTooManyRequests {
 		return envelope, response.StatusCode, ownerFailure(429, "NewAPI 登录服务请求过多，请稍后重试。")
 	}
-	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed ||
+		response.StatusCode >= 300 && response.StatusCode < 400 {
 		return envelope, response.StatusCode, nil
 	}
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
@@ -180,6 +185,55 @@ func ownerEncryptedPassword(password, keyID, publicPEM string) (string, error) {
 	return "v2." + base64.StdEncoding.EncodeToString(wrapped) + "." + base64.StdEncoding.EncodeToString(nonce) + "." + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
+func ownerNewAPIMessageKeys(raw json.RawMessage) []string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []string{strings.ToLower(strings.TrimSpace(text))}
+	}
+	var message struct {
+		Key string `json:"key"`
+	}
+	if json.Unmarshal(raw, &message) == nil && message.Key != "" {
+		return []string{strings.ToLower(strings.TrimSpace(message.Key))}
+	}
+	var messages []struct {
+		Key string `json:"key"`
+	}
+	if json.Unmarshal(raw, &messages) != nil {
+		return nil
+	}
+	keys := make([]string, 0, min(8, len(messages)))
+	for _, item := range messages[:min(8, len(messages))] {
+		keys = append(keys, strings.ToLower(strings.TrimSpace(item.Key)))
+	}
+	return keys
+}
+
+func ownerNewAPILoginRejection(envelope ownerNewAPIEnvelope, status int) *ownerAuthFailure {
+	failure := &ownerAuthFailure{status: 401, message: "账号或密码不正确，或该账号暂不可登录。", code: "newapi_login_rejected"}
+	if status == 404 || status == 405 || status >= 300 && status < 400 {
+		return &ownerAuthFailure{status: 502, message: "NewAPI 登录接口地址或访问方式不匹配，请检查后台实际生效的上游地址。", code: "newapi_login_endpoint"}
+	}
+	// Only fixed upstream message keys are classified. Never expose arbitrary
+	// upstream text, interpolation parameters, account details or credentials.
+	keys := append(ownerNewAPIMessageKeys(envelope.Message), ownerNewAPIMessageKeys(envelope.Error)...)
+	for _, key := range keys {
+		switch key {
+		case "password login has been disabled by administrator", "管理员关闭了密码登录":
+			return &ownerAuthFailure{status: 503, message: "NewAPI 当前未开放密码登录，请核对后台实际连接的实例和原站登录设置。", code: "newapi_password_login_disabled"}
+		case "database error, please contact the administrator", "数据库错误，请联系管理员":
+			return &ownerAuthFailure{status: 503, message: "NewAPI 的登录数据库查询失败，并非已确认账号密码错误。", code: "newapi_login_database"}
+		case "invalid parameters", "参数错误", "参数无效":
+			return &ownerAuthFailure{status: 502, message: "NewAPI 未接受登录请求格式，请检查登录接口版本和连接配置。", code: "newapi_login_parameters"}
+		case "turnstile token is empty", "turnstile verification failed, please refresh and try again!", "turnstile 验证失败，请刷新重试！":
+			return &ownerAuthFailure{status: 400, message: "NewAPI 要求站点验证码或验证码未通过，请刷新登录页面后重新验证。", code: "newapi_login_captcha"}
+		case "username or password is incorrect, or user has been banned", "用户名或密码错误，或用户已被封禁":
+			failure.diagnostic = "newapi_credentials_rejected"
+		}
+	}
+	return failure
+}
+
 func (client *ownerNewAPIClient) login(ctx context.Context, username, password, captcha string) (ownerAuthUser, *ownerAuthChallenge, error) {
 	var user ownerAuthUser
 	request := map[string]string{"username": username}
@@ -225,11 +279,17 @@ func (client *ownerNewAPIClient) login(ctx context.Context, username, password, 
 		return user, nil, err
 	}
 	if status != 200 || !envelope.Success {
-		message := "账号或密码不正确，或该账号暂不可登录。"
-		if captcha != "" {
-			message = "账号密码或站点验证码未通过，请重新完成验证后重试。"
+		failure := ownerNewAPILoginRejection(envelope, status)
+		if captcha != "" && failure.status == 401 {
+			failure.message = "账号密码或站点验证码未通过，请重新完成验证后重试。"
 		}
-		return user, nil, ownerFailure(401, message)
+		reason := failure.diagnostic
+		if reason == "" {
+			reason = failure.code
+		}
+		log.Printf("owner_login_rejected origin=%s://%s upstream_status=%d reason=%s",
+			client.origin.Scheme, client.origin.Host, status, reason)
+		return user, nil, failure
 	}
 	return client.finishLogin(ctx, envelope.Data, true)
 }

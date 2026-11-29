@@ -74,8 +74,10 @@ type ownerAuthStore struct {
 }
 
 type ownerAuthFailure struct {
-	status  int
-	message string
+	status     int
+	message    string
+	code       string
+	diagnostic string
 }
 
 func (e *ownerAuthFailure) Error() string { return e.message }
@@ -85,7 +87,11 @@ func ownerFailure(status int, message string) error {
 func ownerHTTPError(c *gin.Context, err error) {
 	var failure *ownerAuthFailure
 	if errors.As(err, &failure) {
-		c.JSON(failure.status, gin.H{"success": false, "error": failure.message})
+		result := gin.H{"success": false, "error": failure.message}
+		if failure.code != "" {
+			result["code"] = failure.code
+		}
+		c.JSON(failure.status, result)
 		return
 	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "error": "登录服务暂时不可用，请稍后重试。"})
