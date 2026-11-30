@@ -229,7 +229,7 @@ try {
     await multi.getByText(`关联令牌 #${opaqueTokenRelation.key}`, { exact: true }).waitFor()
     await multi.getByText(`关联令牌 #${opaqueNumericTokenRelation.key}`, { exact: true }).waitFor()
     const loginPattern = multi.getByRole('group', { name: '登录时间与客户端组合', exact: true })
-    await loginPattern.getByText('同登录 IP、相同客户端描述、5 分钟内切换账号', { exact: true }).waitFor()
+    await loginPattern.getByText('同登录 IP、相同客户端描述、24 小时内切换账号', { exact: true }).waitFor()
     await loginPattern.getByText('4 次相近登录 · 覆盖 2 天', { exact: true }).waitFor()
     await loginPattern.getByText('最短间隔 40 秒', { exact: true }).waitFor()
     await loginPattern.getByText('Chrome 131', { exact: true }).waitFor()

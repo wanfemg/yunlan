@@ -229,7 +229,7 @@ func TestRiskAILoginCombinationPreservesUncertaintyAndPeerOwnership(t *testing.T
 			item.Assessments[0].MultiAccountEvidence[0].LoginPatterns[0].PeerUserID = 101
 		}},
 		{name: "invalid-timing-is-not-evidence", verdict: "suspected", change: func(item *riskAIReviewItem) {
-			item.Assessments[0].MultiAccountEvidence[0].LoginPatterns[0].MaxGapSeconds = 301
+			item.Assessments[0].MultiAccountEvidence[0].LoginPatterns[0].MaxGapSeconds = 86401
 		}},
 		{name: "client-only-is-not-combination", verdict: "suspected", change: func(item *riskAIReviewItem) {
 			item.Assessments[0].MultiAccountEvidence[0].LoginPatterns[0].ClosePairs = 0

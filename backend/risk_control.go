@@ -1026,7 +1026,7 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 
 // Bump when changing scoring semantics. Old assessments stay visible, but may
 // not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 6
+const riskDetectionRevision = 7
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{

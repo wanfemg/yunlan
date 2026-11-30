@@ -25,24 +25,21 @@ func TestRiskLoginCombinationNativeAuditFlowsToSuspectsAndMatrix(t *testing.T) {
 	}
 	const agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	now := service.now().Unix()
-	for day := 1; day <= 2; day++ {
-		for _, id := range []int64{101, 102, 103} {
-			offset := int64(0)
-			if id == 102 {
-				offset = 40
-			} else if id == 103 {
-				offset = 3600
-			}
-			if err := service.network.Add(t.Context(), networkEvent{
-				ID: fmt.Sprintf("native-combination-%d-%d", day, id), Source: networkSourceLogin, UserID: id,
-				IP: "8.8.8.8", OccurredAt: now - int64(day)*86400 + offset,
-				UserAgent: agent, Result: "success",
-				Metadata: map[string]string{"ip_source": "newapi_native_login_audit"},
-			}); err != nil {
-				t.Fatal(err)
-			}
+	addLogin := func(id, at int64) {
+		if err := service.network.Add(t.Context(), networkEvent{
+			ID: fmt.Sprintf("native-combination-%d-%d", id, at), Source: networkSourceLogin, UserID: id,
+			IP: "8.8.8.8", OccurredAt: at,
+			UserAgent: agent, Result: "success",
+			Metadata: map[string]string{"ip_source": "newapi_native_login_audit"},
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
+	addLogin(101, now-4*86400)
+	addLogin(102, now-4*86400+40)
+	addLogin(103, now-216000)
+	addLogin(101, now-86400)
+	addLogin(102, now-86400+40)
 	var requests, patternAccounts atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)

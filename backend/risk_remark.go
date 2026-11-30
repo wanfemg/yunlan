@@ -33,7 +33,7 @@ func (s *dashboardService) prepareRiskBanRemark(ctx context.Context, userID int6
 	if remark != "" && !strings.HasSuffix(remark, "\n") {
 		remark += "\n"
 	}
-	remark += "[风控封禁] " + note
+	remark += note
 	if !utf8.ValidString(remark) || utf8.RuneCountInString(remark) > managedUserRemarkLimit {
 		return nil, riskFailure(http.StatusBadRequest, "原备注与追加内容合计超过 NewAPI 的 255 字限制，未执行封禁；请缩短追加内容或先编辑用户备注。")
 	}

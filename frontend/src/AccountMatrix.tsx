@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Activity, ChevronDown, ChevronLeft, ChevronRight, Fingerprint, Globe, KeyRound, LoaderCircle, LogIn, Network, Search, ShieldAlert, UsersRound } from 'lucide-react'
+import { Activity, ChevronDown, ChevronLeft, ChevronRight, Fingerprint, Globe, KeyRound, LoaderCircle, LogIn, Network, Search, ShieldAlert, ShieldBan, UsersRound } from 'lucide-react'
 import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { useIPDetails } from './IPDetailsContext'
 import { Notice } from './ModuleUI'
@@ -11,7 +11,7 @@ import { Input } from './components/ui/input'
 import { Select } from './components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
 import { multiAccountVerdictLabels } from './RiskEvidence'
-import type { MultiAccountResult } from './RiskEvidence'
+import type { BanContext, MultiAccountResult } from './RiskEvidence'
 import './account-matrix.css'
 
 type Evidence = {
@@ -20,7 +20,7 @@ type Evidence = {
   event_ids: string[]; truncated: boolean
 }
 type Member = {
-  user: { id: number; username: string; display_name?: string; email?: string; group?: string }
+  user: { id: number; username: string; display_name?: string; email?: string; group?: string; role?: number; status?: number; remark?: string }
   browser_ids?: string[]; login_ips?: string[]; call_ips?: string[]; token_ids?: string[]
   inviter_id?: number; login_events: number; call_events: number; first_seen: number; last_seen: number
   details_truncated: boolean
@@ -112,9 +112,10 @@ function MatrixReviewStatus({ review }: { review?: MatrixAIReview }) {
   return <div className="am-ai-review-status"><Badge variant={review?.verdict === 'suspected' ? 'warning' : review?.status === 'failed' ? 'destructive' : 'outline'} className="max-w-full whitespace-normal" title={review?.reason}>{label}</Badge>{review?.cached && <Badge variant="secondary">缓存复用</Badge>}</div>
 }
 
-export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, actionsDisabled = false, multiAccountEnabled, multiAccountWindowSeconds = 604800 }: {
+export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, onBanUser, actionsDisabled = false, multiAccountEnabled, multiAccountWindowSeconds = 604800 }: {
   tokenVersion: number; revision: number; onUnauthorized: () => void
   onReviewGroup?: (selection: MatrixReviewSelection) => void; actionsDisabled?: boolean
+  onBanUser?: (id: number, context?: BanContext) => Promise<void> | void
   multiAccountEnabled?: boolean; multiAccountWindowSeconds?: number
 }) {
   const { openIP, openUser, openToken } = useIPDetails()
@@ -129,6 +130,7 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
   const [loading, setLoading] = useState(!UI_PREVIEW_ONLY)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState('')
+  const [banning, setBanning] = useState<number | null>(null)
   const pinnedWindow = useRef<{ start: number; end: number } | null>(null)
   const callback = useRef(onUnauthorized)
   callback.current = onUnauthorized
@@ -190,6 +192,29 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
   </>
   const memberIPs = (member: Member, source: 'login' | 'api_call') => <MatrixValues values={source === 'login' ? member.login_ips : member.call_ips} label={source === 'login' ? '登录 IP' : '调用 IP'} render={ip => <button type="button" className="ip-inline-button" title={`查看${source === 'login' ? '登录' : '调用'} IP`} onClick={() => inspectIP(ip, source, member.user.id)}><code>{ip}</code></button>} />
   const memberTokens = (member: Member) => <MatrixValues values={member.token_ids} label="令牌" render={token => <button type="button" className="ip-inline-button" title="查看令牌分析" onClick={() => openToken(Number(token), undefined, 'custom', range)}><KeyRound className="h-3.5 w-3.5" aria-hidden="true" /><code>#{token}</code></button>} />
+  const canBanMember = (member: Member) => Number.isSafeInteger(member.user.id) && member.user.id > 0 &&
+    (member.user.role ?? 0) < 10 && (member.user.status ?? 1) === 1
+  const banMember = (member: Member) => {
+    if (!onBanUser || banning != null || actionsDisabled || UI_PREVIEW_ONLY || !canBanMember(member)) return
+    setBanning(member.user.id)
+    void Promise.resolve(onBanUser(member.user.id, {
+      detection_at: member.ai_review?.assessed_at ?? member.last_seen,
+      verdict: member.ai_review?.verdict,
+      ai_reason: member.ai_review?.reason,
+    })).finally(() => setBanning(current => current === member.user.id ? null : current))
+  }
+  const banButton = (member: Member) => {
+    const disabled = !onBanUser || actionsDisabled || UI_PREVIEW_ONLY || banning === member.user.id || !canBanMember(member)
+    const label = (member.user.role ?? 0) >= 10 ? '管理员受保护'
+      : (member.user.status ?? 1) === 2 ? '已封禁'
+        : banning === member.user.id ? '正在封禁…' : '封禁'
+    return <Button type="button" size="sm" variant="destructive" disabled={disabled}
+      title={(member.user.role ?? 0) >= 10 ? '管理员账号受保护' : (member.user.status ?? 1) === 2 ? '该用户已封禁' : (member.user.status ?? 1) !== 1 ? '账号状态不可用' : '点击后立即封禁此用户'}
+      onClick={() => banMember(member)}>
+      {banning === member.user.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <ShieldBan className="mr-2 h-4 w-4" />}
+      {label}
+    </Button>
+  }
 
   return <section className="am-matrix" aria-label="账号矩阵">
     <div className="am-heading">
@@ -269,13 +294,14 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
             })}</div>
             {group.evidence_truncated && <p className="text-xs text-amber-600">显示前 100 项证据，事件总数使用全部证据计算。</p>}
             <div className="am-section-heading"><h4>关联账号</h4><span>{group.truncated ? `${group.members.length} / ${group.total_users}` : group.members.length} 个账号</span></div>
-            <div className="am-members-desktop"><Table className="min-w-[870px]" containerClassName="scroll-region scroll-region--lg" containerLabel="关联账号明细"><TableHeader><TableRow>{['账号', 'AI 多号复核', '登录 / 调用', '登录 IP', '调用 IP', '令牌'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{group.members.map(member => <TableRow key={member.user.id}>
+            <div className="am-members-desktop"><Table className="min-w-[960px]" containerClassName="scroll-region scroll-region--lg" containerLabel="关联账号明细"><TableHeader><TableRow>{['账号', 'AI 多号复核', '登录 / 调用', '登录 IP', '调用 IP', '令牌', '操作'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{group.members.map(member => <TableRow key={member.user.id}>
               <TableCell>{memberIdentity(member)}<p className="am-member-last">最近 {time(member.last_seen)}</p></TableCell>
               <TableCell><MatrixReviewStatus review={member.ai_review} />{!!member.ai_review?.assessed_at && <p className="am-member-last">{time(member.ai_review.assessed_at)}</p>}</TableCell>
               <TableCell><div className="am-member-counts"><span>登录 <strong>{numbers.format(member.login_events)}</strong></span><span>调用 <strong>{numbers.format(member.call_events)}</strong></span></div></TableCell>
               <TableCell>{memberIPs(member, 'login')}</TableCell>
               <TableCell>{memberIPs(member, 'api_call')}</TableCell>
               <TableCell>{memberTokens(member)}{member.details_truncated && <span className="text-xs text-amber-600">每类最多 50 项</span>}</TableCell>
+              <TableCell>{banButton(member)}</TableCell>
             </TableRow>)}</TableBody></Table></div>
             <div className="am-members-mobile" role="list" aria-label="关联账号明细">{group.members.map(member => <article key={member.user.id} className="am-member" role="listitem">
               <header>{memberIdentity(member)}</header>
@@ -287,6 +313,7 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
                 <div><dt><KeyRound aria-hidden="true" />调用令牌</dt><dd>{memberTokens(member)}</dd></div>
               </dl>
               {member.details_truncated && <p className="text-xs text-amber-600">每类显示前 50 项</p>}
+              {onBanUser && <div className="mt-3 flex justify-end">{banButton(member)}</div>}
             </article>)}</div>
             {group.truncated && <p className="text-xs text-amber-600">显示其中 {group.members.length} 个账号，总人数为完整统计。</p>}
             <p className="am-group-span">本组首次观测 {time(group.first_seen)} · 最近观测 {time(group.last_seen)}</p>

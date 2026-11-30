@@ -47,14 +47,14 @@ func TestRiskLoginCorrelationOnlyPairsNativeCloseBrowserLogins(t *testing.T) {
 		{"failed-login", func(e *networkEvent) { e.Result = "failure" }},
 		{"call-event", func(e *networkEvent) { e.Source = networkSourceCall }},
 		{"unverified-source", func(e *networkEvent) { e.Metadata = nil }},
-		{"distant-time", func(e *networkEvent) { e.OccurredAt = base.OccurredAt + 301 }},
-		{"outside-window", func(e *networkEvent) { e.OccurredAt = 3000 }},
+		{"distant-time", func(e *networkEvent) { e.OccurredAt = base.OccurredAt + 86401 }},
+		{"outside-window", func(e *networkEvent) { e.OccurredAt = 200000 }},
 		{"same-account", func(e *networkEvent) { e.UserID = 101 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			peer := riskLoginCorrelationTestEvent("b", 102, 1060, "8.8.8.8", riskLoginCorrelationTestUA)
 			test.edit(&peer)
-			evidence := riskLoginCorrelationEvidenceFor(t, []networkEvent{base, peer}, 101, 1, 2000)
+			evidence := riskLoginCorrelationEvidenceFor(t, []networkEvent{base, peer}, 101, 1, 100000)
 			if len(evidence.LoginPatterns) != 0 || riskLoginPatternsSupportSuspected(evidence, 101) {
 				t.Fatalf("unsupported login correlation was accepted: %+v", evidence)
 			}
@@ -69,11 +69,11 @@ func TestRiskLoginCorrelationCountsAdjacentSwitchesWithoutTransitiveInheritance(
 		riskLoginCorrelationTestEvent("a2", 101, 110, "8.8.8.8", riskLoginCorrelationTestUA),
 		riskLoginCorrelationTestEvent("b1", 102, 160, "8.8.8.8", riskLoginCorrelationTestUA),
 		riskLoginCorrelationTestEvent("c1", 103, 200, "8.8.8.8", riskLoginCorrelationTestUA),
-		riskLoginCorrelationTestEvent("isolated", 104, 2000, "8.8.8.8", riskLoginCorrelationTestUA),
-		riskLoginCorrelationTestEvent("a-day2", 101, 86500, "8.8.8.8", riskLoginCorrelationTestUA),
-		riskLoginCorrelationTestEvent("b-day2", 102, 86590, "8.8.8.8", riskLoginCorrelationTestUA),
+		riskLoginCorrelationTestEvent("a-day2", 101, 90000, "8.8.8.8", riskLoginCorrelationTestUA),
+		riskLoginCorrelationTestEvent("b-day2", 102, 90090, "8.8.8.8", riskLoginCorrelationTestUA),
+		riskLoginCorrelationTestEvent("isolated", 104, 180000, "8.8.8.8", riskLoginCorrelationTestUA),
 	}
-	evidence := riskLoginCorrelationEvidenceFor(t, events, 101, 1, 100000)
+	evidence := riskLoginCorrelationEvidenceFor(t, events, 101, 1, 200000)
 	if len(evidence.LoginPatterns) != 1 {
 		t.Fatalf("one account inherited unrelated pairs in its IP group: %+v", evidence.LoginPatterns)
 	}
@@ -83,13 +83,13 @@ func TestRiskLoginCorrelationCountsAdjacentSwitchesWithoutTransitiveInheritance(
 		!riskLoginPatternsSupportSuspected(evidence, 101) {
 		t.Fatalf("repeated direct pair evidence was not exact: %+v", pattern)
 	}
-	isolated := riskLoginCorrelationEvidenceFor(t, events, 104, 1, 100000)
+	isolated := riskLoginCorrelationEvidenceFor(t, events, 104, 1, 200000)
 	if len(isolated.LoginPatterns) != 0 || riskLoginPatternsSupportSuspected(isolated, 104) {
 		t.Fatal("isolated shared-exit member inherited another pair's close logins")
 	}
 	reordered := append([]networkEvent(nil), events...)
 	sort.Slice(reordered, func(i, j int) bool { return reordered[i].ID > reordered[j].ID })
-	again := riskLoginCorrelationEvidenceFor(t, reordered, 101, 1, 100000)
+	again := riskLoginCorrelationEvidenceFor(t, reordered, 101, 1, 200000)
 	if !reflect.DeepEqual(evidence, again) {
 		t.Fatal("input event order changed correlation evidence")
 	}
@@ -116,7 +116,7 @@ func TestRiskLoginCorrelationRejectsForeignOrMalformedPatternEvidence(t *testing
 		{"invalid-client-hash", func(e *riskRelatedEvidence) { e.LoginPatterns[0].ClientKey = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" }},
 		{"invalid-count", func(e *riskRelatedEvidence) { e.LoginPatterns[0].ClosePairs = 0 }},
 		{"invalid-days", func(e *riskRelatedEvidence) { e.LoginPatterns[0].DistinctDays = 2 }},
-		{"invalid-gap", func(e *riskRelatedEvidence) { e.LoginPatterns[0].MaxGapSeconds = 301 }},
+		{"invalid-gap", func(e *riskRelatedEvidence) { e.LoginPatterns[0].MaxGapSeconds = 86401 }},
 		{"invalid-bounds", func(e *riskRelatedEvidence) { e.LoginPatterns[0].FirstSeen = 500 }},
 		{"foreign-sample", func(e *riskRelatedEvidence) { e.LoginPatterns[0].Samples[0].AccountAt = 1 }},
 		{"invented-gap", func(e *riskRelatedEvidence) { e.LoginPatterns[0].Samples[0].GapSeconds = 5 }},

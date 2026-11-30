@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const riskLoginCorrelationWindow = int64(300)
+const riskLoginCorrelationWindow = int64(86400)
 
 type riskLoginPatternSample struct {
 	AccountAt  int64 `json:"account_at"`

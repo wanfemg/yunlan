@@ -67,7 +67,7 @@ function LoginPatternEvidence({ patterns, truncated, range }: {
   const { openUser } = useIPDetails()
   if (!patterns?.length) return null
   return <div className="mt-3 space-y-3 border-t pt-3" role="group" aria-label="登录时间与客户端组合">
-    <p className="text-xs font-semibold">同登录 IP、相同客户端描述、5 分钟内切换账号</p>
+    <p className="text-xs font-semibold">同登录 IP、相同客户端描述、24 小时内切换账号</p>
     {patterns.map(pattern => <div key={`${pattern.peer_user_id}:${pattern.client_key}`} className="space-y-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <UserIdentityButton userId={pattern.peer_user_id} compact onClick={() => openUser(pattern.peer_user_id, undefined, 'login', range)} />
@@ -89,6 +89,12 @@ export type MultiAccountResult = {
   confidence: number
   evidence_ids: string[]
   reason: string
+}
+
+export type BanContext = {
+  detection_at?: number
+  verdict?: string
+  ai_reason?: string
 }
 
 export const multiAccountVerdictLabels: Record<MultiAccountResult['verdict'], string> = {

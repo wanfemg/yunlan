@@ -25,7 +25,7 @@ import type { MatrixReviewSelection } from './AccountMatrix'
 import RiskNotificationsPanel from './RiskNotificationsPanel'
 import { useIPDetails } from './IPDetailsContext'
 import { defaultReviewRules, MultiAccountBadge, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
-import type { ManualRiskReview, MultiAccountResult, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
+import type { BanContext, ManualRiskReview, MultiAccountResult, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
 import './risk-control.css'
 import './risk-ai-scan.css'
 
@@ -452,6 +452,31 @@ function parseIDs(raw: string) {
     throw new Error('账号 ID 必须为正整数，最多填写 10000 个。')
   }
   return [...new Set(values)]
+}
+
+function clipRemarkText(value: string, max: number) {
+  const runes = Array.from(value)
+  return runes.length > max ? `${runes.slice(0, max).join('')}…` : value
+}
+
+function directBanNote(context?: BanContext) {
+  const detectionAt = context?.detection_at && context.detection_at > 0
+    ? new Date(context.detection_at * 1000).toLocaleString('zh-CN', { hour12: false })
+    : new Date().toLocaleString('zh-CN', { hour12: false })
+  const verdictLabels: Record<string, string> = {
+    suspected: '疑似一人多号', insufficient: '多号证据不足', not_suspected: '本次未支持多号',
+  }
+  const lines = [`检测时间：${detectionAt}`]
+  if (context?.verdict) lines.push(`判定：${verdictLabels[context.verdict] ?? context.verdict}`)
+  if (context?.ai_reason?.trim()) lines.push(`依据：${clipRemarkText(context.ai_reason.trim(), 80)}`)
+  lines.push('封禁理由：后台人工风控封禁')
+  return clipRemarkText(lines.join('\n'), 240)
+}
+
+function assessmentBanContext(value: Assessment): BanContext | undefined {
+  const multi = value.ai?.multi_account
+  if (!multi && !value.ai?.risk_level) return undefined
+  return { detection_at: value.created_at, verdict: multi?.verdict, ai_reason: multi?.reason || value.ai?.reason }
 }
 function recordID(record: RecordType, index: number) {
   return record.id || `unpersisted-${index}`
@@ -1123,7 +1148,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     setDialogError('')
   }
 
-  async function directBan(userID: number) {
+  async function directBan(userID: number, context?: BanContext) {
     if (UI_PREVIEW_ONLY) return
     if (!Number.isSafeInteger(userID) || userID <= 0) {
       setError('填写一个有效的账号 ID 后再封禁。')
@@ -1132,10 +1157,12 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (!directBanAttempt.current || directBanAttempt.current.id !== userID) {
       directBanAttempt.current = { id: userID, key: actionKey() }
     }
+    const body: Record<string, unknown> = { user_id: userID, action: 'ban', reason: '后台人工封禁' }
+    if (context) body.note = directBanNote(context)
     await run('action', async signal => {
       const result = await requestJSON<{ action: RiskAction; warning?: string }>('/api/risk/actions', {
         method: 'POST', headers: { 'Idempotency-Key': directBanAttempt.current!.key },
-        body: JSON.stringify({ user_id: userID, action: 'ban', reason: '后台人工封禁' }),
+        body: JSON.stringify(body),
       }, signal)
       if (signal.aborted) return
       if (result.action?.user_id !== userID || result.action.action !== 'ban' ||
@@ -1445,7 +1472,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (!detail) return null
     if (detail.kind === 'assessments') {
       const item = detail.record as Assessment
-      return <AssessmentView value={item} onViewUser={viewUser} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(item.user_id)} />
+      return <AssessmentView value={item} onViewUser={viewUser} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(item.user_id, assessmentBanContext(item))} />
     }
     if (detail.kind === 'jobs') {
       const item = detail.record as ScanJob
@@ -1589,7 +1616,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           </div>
           <div className="rounded-lg border bg-muted/30 p-3"><div className="mb-1 text-xs text-muted-foreground">AI 分析理由</div><p className="text-sm leading-relaxed">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div>
         </>}
-        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id)} />
+        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id, assessmentBanContext(assessment))} />
       </CardContent>
     </Card>
   }
@@ -1671,7 +1698,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     <Tabs value={tab} onValueChange={value => chooseTab(value as Tab)} className="min-w-0 space-y-6">
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => void directBan(id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
-      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} multiAccountEnabled={config ? config.multi_account_enabled !== false : undefined} multiAccountWindowSeconds={config?.multi_account_window_seconds || 604800} onReviewGroup={selection => openScan('matrix', selection)} /></TabsContent>
+      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} multiAccountEnabled={config ? config.multi_account_enabled !== false : undefined} multiAccountWindowSeconds={config?.multi_account_window_seconds || 604800} onReviewGroup={selection => openScan('matrix', selection)} onBanUser={(id, context) => directBan(id, context)} /></TabsContent>
       <TabsContent value="notifications" className="mt-0"><RiskNotificationsPanel tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
         <div className="rc-review-metrics" aria-label="AI 审核状态"><ReviewMetric label="服务状态" value={UI_PREVIEW_ONLY || !config ? '未读取' : config.enabled ? '定时运行中' : '定时已关闭'} icon={ShieldCheck} tone="neutral" /><ReviewMetric label="运行模式" value={reviewMode} icon={Activity} tone="green" /><ReviewMetric label="AI 模型" value={UI_PREVIEW_ONLY || !config ? '—' : config.ai.enabled ? config.ai.model || '未填写' : '未启用'} icon={Settings2} tone="blue" /><ReviewMetric label="可疑用户" value={candidateLoading ? '读取中' : candidateError ? '不可用' : count(candidates?.total)} icon={ShieldAlert} tone="red" /></div>
