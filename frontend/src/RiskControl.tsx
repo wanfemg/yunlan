@@ -1160,10 +1160,6 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       setDialogError('请填写处置原因。')
       return
     }
-    if (current.kind === 'ban' && [...note.trim()].length > NOTE_LIMIT) {
-      setDialogError(`追加内容最多 ${NOTE_LIMIT} 字，连同原备注与标记合计不得超过 ${NOTE_LIMIT} 字。`)
-      return
-    }
     let id = current.record?.user_id
     if (current.kind === 'ban') {
       try {
@@ -1177,7 +1173,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     }
     await run('action', async signal => {
       const path = current.kind === 'ban' ? '/api/risk/actions' : `/api/risk/actions/${encodeURIComponent(current.record!.id)}/${current.kind}`
-      const payload = current.kind === 'ban' ? { user_id: id, action: 'ban', reason: trimmedReason, note: note.trim() } : { reason: trimmedReason }
+      const payload = current.kind === 'ban' ? { user_id: id, action: 'ban', reason: trimmedReason } : { reason: trimmedReason }
       const result = await requestJSON<{ action: RiskAction; resolution?: string; warning?: string }>(path, {
         method: 'POST', headers: { 'Idempotency-Key': current.key }, body: JSON.stringify(payload),
       }, signal)
@@ -1730,10 +1726,6 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           setReason(event.target.value)
           setActionDialog(current => current ? { ...current, key: actionKey() } : null)
         }} placeholder="填写本次操作原因" /></label>
-        {actionDialog.kind === 'ban' && <label className="rc-field"><span>追加用户备注（选填）</span><textarea className="rc-textarea" rows={3} disabled={uiBusy} value={note} onChange={event => {
-          setNote(event.target.value)
-          setActionDialog(current => current ? { ...current, key: actionKey() } : null)
-        }} placeholder="记录复核依据、联系情况或后续处理说明" /><small className={['text-xs', [...note.trim()].length > NOTE_LIMIT ? 'text-destructive' : 'text-muted-foreground'].join(' ')}>已填写 {[...note.trim()].length} 字。追加到 NewAPI 管理员用户备注，保留原内容；原备注、风控标记与追加内容合计最多 {NOTE_LIMIT} 字，超长会提示修改。</small></label>}
         <div className="rc-dialog-actions">
           <Button variant="ghost" type="button" disabled={uiBusy} onClick={() => setActionDialog(null)}>取消</Button>
           <Button variant={actionDialog.kind === 'ban' ? 'destructive' : 'default'} type="submit" disabled={mutationBlocked || !reason.trim()}>{busy === 'action' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}确认{actionDialog.kind === 'ban' ? '封禁' : actionDialog.kind === 'release' ? '解除' : '核对'}</Button>
