@@ -543,12 +543,13 @@ function FeatureList({ title, icon, rows, exits, source, userId, range }: {
 function MultiAccountAssessment({ value, onViewUser }: { value: Assessment; onViewUser?: (id: number) => void }) {
   const result = value.ai?.multi_account
   const hasEvidence = !!value.multi_account_evidence?.length
+  const hasLoginPatterns = value.multi_account_evidence?.some(evidence => evidence.login_patterns?.length)
   const range = value.multi_account_window_start && value.multi_account_window_end
     ? { start: value.multi_account_window_start, end: value.multi_account_window_end } : undefined
   return <section className="rc-multi-account" aria-label="一人多号复核">
     <div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-semibold">一人多号复核</h4><MultiAccountBadge result={result} pending={hasEvidence && ['pending', 'queued', 'running'].includes(value.ai?.status)} />{(value.ai_from_cache || value.ai?.status === 'cached') && <Badge variant="secondary">缓存复用</Badge>}</div>
     {range && <p className="text-xs leading-relaxed text-muted-foreground">关联范围：{time(range.start)} 至 {time(range.end)} · {duration(range.end - range.start)}；调用规则使用本次规则窗口。</p>}
-    <p className="text-sm leading-relaxed">{result?.reason || (hasEvidence ? '已观测到账号关联，尚无有效的 AI 多号结论。共享出口线索仍需结合其他证据复核。' : '当前关联范围没有可用的多号证据；历史缺失不代表账号安全。')}</p>
+    <p className="text-sm leading-relaxed">{result?.reason || (hasLoginPatterns ? '已观测到同登录 IP、相同客户端描述和短时间切换账号的组合线索，等待 AI 多号复核。' : hasEvidence ? '已观测到账号关联，尚无有效的 AI 多号结论。共享出口线索仍需结合其他证据复核。' : '当前关联范围没有可用的多号证据；历史缺失不代表账号安全。')}</p>
     {result && <p className="text-xs leading-relaxed text-muted-foreground">多号判断置信度 {Math.round(result.confidence * 100)}% · {result.verdict === 'suspected' ? '此判断进入人工复核，不单独触发封禁。' : result.verdict === 'insufficient' ? '证据不足会保留关联线索，不能作为安全结论。' : '仅表示本次证据未支持多号判断，后续新证据会重新检测。'}</p>}
     <RiskRelatedEvidence title="多号关联依据" evidence={value.multi_account_evidence} truncated={value.multi_account_evidence_truncated} onViewUser={onViewUser} range={range} />
   </section>
@@ -699,6 +700,12 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   const trackedSection = useRef<HTMLDivElement>(null)
   const [showApiKey, setShowApiKey] = useState(false)
   const [latestJob, setLatestJob] = useState<ScanJob | null>(null)
+
+  useEffect(() => {
+    const refresh = () => setRevision(value => value + 1)
+    window.addEventListener('siteadmin:entities-changed', refresh)
+    return () => window.removeEventListener('siteadmin:entities-changed', refresh)
+  }, [])
 
   const report = useCallback((cause: unknown) => {
     if (isAborted(cause)) return ''
@@ -1552,11 +1559,11 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
         <div className="flex flex-wrap items-center gap-3 text-sm" role="group" aria-label="当前评估账号"><span className="text-muted-foreground">账号</span>{userLink(assessment.user_id, assessment.username)}<Badge variant="secondary">{aiLabels[assessment.ai?.status] ?? assessment.ai?.status ?? '未调用'}</Badge></div>
         {assessmentUsesAI && <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{assessment.ai?.risk_level === 'high' ? '高风险' : assessment.ai?.risk_level === 'medium' ? '需复核' : assessment.ai?.risk_level === 'low' ? '低风险' : '—'}</div><div className="mt-1 text-xs text-muted-foreground">AI 风险判断</div></div>
-            <div className="rounded-lg border p-3 text-center"><div className="text-2xl font-bold">{assessment.ai?.confidence == null ? '—' : `${Math.round(assessment.ai.confidence * 100)}%`}</div><div className="mt-1 text-xs text-muted-foreground">置信度</div></div>
-            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{actionLabels[assessment.ai?.recommendation ?? ''] ?? assessment.ai?.recommendation ?? '—'}</div><div className="mt-1 text-xs text-muted-foreground">AI 意见</div></div>
+            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{assessment.ai?.multi_account?.verdict === 'suspected' ? '疑似一人多号' : assessment.ai?.multi_account?.verdict === 'insufficient' ? '证据不足，待复核' : assessment.ai?.multi_account?.verdict === 'not_suspected' ? '本次证据未支持' : assessment.ai?.risk_level === 'high' ? '高风险' : assessment.ai?.risk_level === 'medium' ? '需复核' : assessment.ai?.risk_level === 'low' ? '未见高分规则' : '—'}</div><div className="mt-1 text-xs text-muted-foreground">{assessment.ai?.multi_account ? 'AI 多号复核结论' : 'AI 规则证据判断'}</div></div>
+            <div className="rounded-lg border p-3 text-center"><div className="text-2xl font-bold">{(assessment.ai?.multi_account?.confidence ?? assessment.ai?.confidence) == null ? '—' : `${Math.round((assessment.ai.multi_account?.confidence ?? assessment.ai.confidence!) * 100)}%`}</div><div className="mt-1 text-xs text-muted-foreground">置信度</div></div>
+            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{assessment.ai?.multi_account?.verdict === 'suspected' ? '人工复核' : assessment.ai?.multi_account?.verdict === 'insufficient' ? '补充证据后复核' : actionLabels[assessment.ai?.recommendation ?? ''] ?? assessment.ai?.recommendation ?? '—'}</div><div className="mt-1 text-xs text-muted-foreground">AI 意见</div></div>
           </div>
-          <div className="rounded-lg border bg-muted/30 p-3"><div className="mb-1 text-xs text-muted-foreground">AI 分析理由</div><p className="text-sm leading-relaxed">{assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div>
+          <div className="rounded-lg border bg-muted/30 p-3"><div className="mb-1 text-xs text-muted-foreground">AI 分析理由</div><p className="text-sm leading-relaxed">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div>
         </>}
         <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => openAction('ban', undefined, assessment.user_id)} />
       </CardContent>

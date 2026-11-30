@@ -69,6 +69,10 @@ type UserRiskAnalysis = {
   history_coverage_start?: number
   related_evidence?: RelatedRiskEvidence[]
   related_evidence_truncated?: boolean
+  multi_account_window_start?: number
+  multi_account_window_end?: number
+  multi_account_evidence?: RelatedRiskEvidence[]
+  multi_account_evidence_truncated?: boolean
   model_failures_truncated?: boolean
   review?: ManualRiskReview
   latest_review?: ManualRiskReview
@@ -356,7 +360,12 @@ export default function UserRiskAnalysisPanel({
       ]} />
 
       <p className="text-xs leading-relaxed text-muted-foreground">调用与登录分别统计。IP 仅反映已观测出口，代理或 VPN 属性不直接构成恶意结论。</p>
-      <RiskRelatedEvidence evidence={analysis.related_evidence} truncated={analysis.related_evidence_truncated} range={{ start: analysis.window_start, end: analysis.window_end }} />
+      <RiskRelatedEvidence
+        title={analysis.multi_account_evidence !== undefined ? '多号关联与登录组合线索' : '关联账号证据'}
+        evidence={analysis.multi_account_evidence ?? analysis.related_evidence}
+        truncated={analysis.multi_account_evidence_truncated ?? analysis.related_evidence_truncated}
+        range={{ start: analysis.multi_account_window_start || analysis.window_start, end: analysis.multi_account_window_end || analysis.window_end }}
+      />
       {!!features.model_failures?.length && <section className="space-y-3"><h4 className="text-sm font-semibold">模型质量复核</h4><Table className="min-w-[460px]" containerClassName="scroll-region scroll-region--sm" containerLabel="模型调用质量"><TableHeader><TableRow><TableHead>模型</TableHead><TableHead>调用 / 失败</TableHead><TableHead>当前失败率</TableHead><TableHead>上一窗口失败率</TableHead></TableRow></TableHeader><TableBody>{features.model_failures.map(model => <TableRow key={model.model}><TableCell className="max-w-64 break-all text-xs">{model.model}</TableCell><TableCell className="text-xs">{count(model.calls)} / {count(model.failures)}</TableCell><TableCell>{(model.failure_rate * 100).toFixed(1)}%</TableCell><TableCell>{model.previous_calls ? `${(model.previous_failure_rate * 100).toFixed(1)}%` : '样本不足'}</TableCell></TableRow>)}</TableBody></Table>{analysis.model_failures_truncated && <p className="text-xs text-amber-600">显示失败次数最多的前 20 个模型，规则计算覆盖全部模型。</p>}</section>}
 
       <section className="min-w-0 space-y-3">

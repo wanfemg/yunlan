@@ -1026,7 +1026,7 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 
 // Bump when changing scoring semantics. Old assessments stay visible, but may
 // not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 5
+const riskDetectionRevision = 6
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{
@@ -1739,7 +1739,12 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 		}
 	}
 	end := s.riskModule().now().Unix()
-	events, err := s.riskEvents(ctx, end-30*86400-2*config.WindowSeconds, end)
+	readStart := end - 30*86400 - 2*config.WindowSeconds
+	if config.MultiAccountEnabled {
+		multiStart, _ := s.riskMultiAccountWindow(config, end)
+		readStart = min(readStart, multiStart)
+	}
+	events, err := s.riskEvents(ctx, readStart, end)
 	if err != nil {
 		riskHTTPError(c, err)
 		return

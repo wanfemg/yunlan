@@ -215,8 +215,12 @@ func TestRiskAIMultiAccountExecutionIsolatesUnsupportedOrForeignVerdicts(t *test
 			}))
 			defer server.Close()
 			var terminal riskAIReviewProgress
+			item := riskAIMultiAccountFixture(t, test.name, test.kind)
+			for index := range item.Assessments {
+				item.Assessments[index].MultiAccountHistoryComplete = true
+			}
 			err := riskTestService().executeRiskAIReviews(context.Background(), riskAIExecutionConfig(server.URL),
-				[]riskAIReviewItem{riskAIMultiAccountFixture(t, test.name, test.kind)}, func(progress riskAIReviewProgress) error {
+				[]riskAIReviewItem{item}, func(progress riskAIReviewProgress) error {
 					terminal = progress
 					return nil
 				})

@@ -6,6 +6,7 @@ import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Select } from './components/ui/select'
 import { UserIdentityButton } from './components/UserIdentityButton'
+import { LoginClientSummary } from './components/LoginClientSummary'
 import { useIPDetails } from './IPDetailsContext'
 
 export type RiskReviewRules = {
@@ -41,6 +42,46 @@ export type RelatedRiskEvidence = {
   last_seen: number
   description: string
   events?: number
+  login_patterns?: LoginPattern[]
+  login_patterns_truncated?: boolean
+}
+
+type LoginPattern = {
+  peer_user_id: number
+  client_key: string
+  client_user_agent?: string
+  close_pairs: number
+  distinct_days: number
+  min_gap_seconds: number
+  max_gap_seconds: number
+  first_seen: number
+  last_seen: number
+  samples: { account_at: number; peer_at: number; gap_seconds: number }[]
+}
+
+function LoginPatternEvidence({ patterns, truncated, range }: {
+  patterns?: LoginPattern[]
+  truncated?: boolean
+  range?: { start: number; end: number }
+}) {
+  const { openUser } = useIPDetails()
+  if (!patterns?.length) return null
+  return <div className="mt-3 space-y-3 border-t pt-3" role="group" aria-label="登录时间与客户端组合">
+    <p className="text-xs font-semibold">同登录 IP、相同客户端描述、5 分钟内切换账号</p>
+    {patterns.map(pattern => <div key={`${pattern.peer_user_id}:${pattern.client_key}`} className="space-y-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <UserIdentityButton userId={pattern.peer_user_id} compact onClick={() => openUser(pattern.peer_user_id, undefined, 'login', range)} />
+        <span>{pattern.close_pairs} 次相近登录 · 覆盖 {pattern.distinct_days} 天</span>
+        <Badge variant="warning">最短间隔 {pattern.min_gap_seconds} 秒</Badge>
+      </div>
+      {pattern.client_user_agent ? <LoginClientSummary userAgent={pattern.client_user_agent} compact /> : <span className="text-muted-foreground">审计记录的客户端描述相同</span>}
+      <ul className="space-y-1 text-muted-foreground">{pattern.samples.map(sample =>
+        <li key={`${sample.account_at}:${sample.peer_at}`} className="break-words leading-relaxed">本账号 {new Date(sample.account_at * 1000).toLocaleString('zh-CN')}；关联账号 {new Date(sample.peer_at * 1000).toLocaleString('zh-CN')}，相隔 {sample.gap_seconds} 秒</li>,
+      )}</ul>
+    </div>)}
+    <p className="text-xs leading-relaxed text-muted-foreground">以上为组合关联线索，供多号复核；相同客户端描述不等于唯一硬件设备。</p>
+    {truncated && <p className="text-xs text-amber-600">仅展示部分关联账号与时间样本，未展示的线索不视为不存在。</p>}
+  </div>
 }
 
 export type MultiAccountResult = {
@@ -112,6 +153,7 @@ export function RiskRelatedEvidence({ evidence, truncated, onViewUser, range, ti
           ? <button className="ip-inline-button max-w-full break-all font-mono" type="button" onClick={() => openIP({ ip: item.key, source: item.source === 'api_call' ? 'api_call' : 'login', period: 'custom', ...range })}>{item.key}</button>
           : <span className="max-w-full break-all font-mono">关联出口 #{item.key}</span>)}
       </p>
+      <LoginPatternEvidence patterns={item.login_patterns} truncated={item.login_patterns_truncated} range={range} />
       <div className="mt-3 flex flex-wrap gap-1.5">{item.user_ids.map(id => <UserIdentityButton key={id} userId={id} compact onClick={() => range || !onViewUser ? openUser(id, undefined, item.source === 'api_call' ? 'usage' : 'login', range) : onViewUser(id)} />)}</div>
       {item.truncated && <p className="mt-2 text-xs text-amber-600">显示其中 {item.user_ids.length} 个账号，总人数为完整统计。</p>}
     </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前范围未观测到共享登录 IP、调用 IP、令牌或历史浏览器关联；历史缺失不代表安全，User-Agent 不作为设备标识。</p>}

@@ -57,26 +57,30 @@ func validateRiskReviewRules(rules riskReviewRules) error {
 }
 
 type riskRelatedEvidence struct {
-	Type        string  `json:"type"`
-	Source      string  `json:"source"`
-	Strength    string  `json:"strength"`
-	Key         string  `json:"key"`
-	UserIDs     []int64 `json:"user_ids"`
-	TotalUsers  int     `json:"total_users"`
-	Events      int     `json:"events"`
-	Truncated   bool    `json:"truncated"`
-	FirstSeen   int64   `json:"first_seen"`
-	LastSeen    int64   `json:"last_seen"`
-	Description string  `json:"description"`
+	Type                   string             `json:"type"`
+	Source                 string             `json:"source"`
+	Strength               string             `json:"strength"`
+	Key                    string             `json:"key"`
+	UserIDs                []int64            `json:"user_ids"`
+	TotalUsers             int                `json:"total_users"`
+	Events                 int                `json:"events"`
+	Truncated              bool               `json:"truncated"`
+	FirstSeen              int64              `json:"first_seen"`
+	LastSeen               int64              `json:"last_seen"`
+	Description            string             `json:"description"`
+	LoginPatterns          []riskLoginPattern `json:"login_patterns,omitempty"`
+	LoginPatternsTruncated bool               `json:"login_patterns_truncated,omitempty"`
 }
 
 type riskRelatedGroup struct {
-	kind, key       string
-	users           map[int64]struct{}
-	memberIDs       []int64
-	fingerprint     string
-	events          int
-	firstSeen, last int64
+	kind, key              string
+	users                  map[int64]struct{}
+	memberIDs              []int64
+	fingerprint            string
+	events                 int
+	firstSeen, last        int64
+	loginPatterns          map[int64][]riskLoginPattern
+	loginPatternsTruncated map[int64]bool
 }
 
 type riskRelatedIndex struct {
@@ -157,9 +161,14 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 		memberDigests[id] = riskEvidenceDigest(values)
 	}
 	index := &riskRelatedIndex{byUser: map[int64][]*riskRelatedGroup{}}
+	loginCorrelations := riskLoginCorrelations(events, start, end)
 	for _, group := range groups {
 		if len(group.users) < 2 {
 			continue
+		}
+		if group.kind == "shared_login_ip" {
+			correlations := loginCorrelations[group.key]
+			group.loginPatterns, group.loginPatternsTruncated = correlations.patterns, correlations.truncated
 		}
 		for id := range group.users {
 			group.memberIDs = append(group.memberIDs, id)
@@ -184,8 +193,12 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 		}
 		return left.key < right.key
 	})
-	for _, values := range index.byUser {
+	for id, values := range index.byUser {
 		sort.Slice(values, func(i, j int) bool {
+			leftPattern, rightPattern := len(values[i].loginPatterns[id]) > 0, len(values[j].loginPatterns[id]) > 0
+			if leftPattern != rightPattern {
+				return leftPattern
+			}
 			if len(values[i].users) != len(values[j].users) {
 				return len(values[i].users) > len(values[j].users)
 			}
@@ -224,16 +237,27 @@ func riskRelatedEvidenceForUser(index *riskRelatedIndex, userID int64) ([]riskRe
 		}
 		ids := append([]int64(nil), group.memberIDs...)
 		if len(ids) > memberLimit {
-			// Always retain the account being assessed in the bounded member list.
-			ids = ids[:memberLimit]
-			present := false
-			for _, id := range ids {
-				present = present || id == userID
+			// Retain the target and its actual login-pattern peers so bounded
+			// presentation cannot discard evidence ownership.
+			required := map[int64]bool{userID: true}
+			for _, pattern := range group.loginPatterns[userID] {
+				if _, found := group.users[pattern.PeerUserID]; found {
+					required[pattern.PeerUserID] = true
+				}
 			}
-			if !present {
-				ids[len(ids)-1] = userID
-				sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			ids = make([]int64, 0, memberLimit)
+			for id := range required {
+				ids = append(ids, id)
 			}
+			for _, id := range group.memberIDs {
+				if len(ids) >= memberLimit {
+					break
+				}
+				if !required[id] {
+					ids = append(ids, id)
+				}
+			}
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		}
 		strength, source, description := matrixEvidenceDefinition(group.kind)
 		item := riskRelatedEvidence{
@@ -241,6 +265,7 @@ func riskRelatedEvidenceForUser(index *riskRelatedIndex, userID int64) ([]riskRe
 			Events:    group.events,
 			Truncated: len(group.users) > memberLimit, FirstSeen: group.firstSeen, LastSeen: group.last,
 			Source: source, Strength: strength, Description: description,
+			LoginPatterns: group.loginPatterns[userID], LoginPatternsTruncated: group.loginPatternsTruncated[userID],
 		}
 		evidence = append(evidence, item)
 	}
@@ -258,7 +283,7 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 		}
 	}
 	if assessment.RelatedEvidenceTruncated {
-		assessment.DataNotes = append(assessment.DataNotes, "关联证据组超过展示上限，已按关联人数排序展示前 10 组；规则仍检查全部组。")
+		assessment.DataNotes = append(assessment.DataNotes, "关联证据组超过展示上限，优先展示本账号的登录组合线索，其余按关联人数排序，最多 10 组；规则仍检查全部组。")
 	}
 	if hits["shared_verified_browser_id"] {
 		assessment.Findings = append(assessment.Findings, riskFinding{

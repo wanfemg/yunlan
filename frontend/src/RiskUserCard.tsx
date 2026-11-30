@@ -8,6 +8,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs'
 import UserLoginObservations from './UserLoginObservations'
 import UserRiskAnalysisPanel from './UserRiskAnalysisPanel'
 import UserCheckinPanel from './UserCheckinPanel'
+import UserBanControl from './UserBanControl'
+import type { UserBanOutcome } from './UserBanControl'
 import type { SystemMeta } from './types'
 import './user-management.css'
 
@@ -80,6 +82,7 @@ export default function RiskUserCard({ userId, username, tokenVersion = 0, initi
   const [tab, setTab] = useState<string>(initialTab)
   const [revision, setRevision] = useState(0)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [banOutcome, setBanOutcome] = useState<UserBanOutcome | null>(null)
   const sequence = useRef(0)
   const callback = useRef(onUnauthorized)
   callback.current = onUnauthorized
@@ -89,6 +92,7 @@ export default function RiskUserCard({ userId, username, tokenVersion = 0, initi
   currentScope.current = scope
 
   useEffect(() => { setTab(initialTab) }, [userId, tokenVersion, initialTab])
+  useEffect(() => { setBanOutcome(null) }, [userId, tokenVersion, session])
   useEffect(() => {
     const controller = new AbortController()
     const serial = ++sequence.current
@@ -147,10 +151,16 @@ export default function RiskUserCard({ userId, username, tokenVersion = 0, initi
           {user.status === 2 ? '已封禁' : user.status === 1 ? '启用' : '状态未知'}
         </Badge>}
       </div>
-      <Button type="button" size="sm" variant="outline" disabled={loading || UI_PREVIEW_ONLY} onClick={() => setRevision(value => value + 1)}>
-        <RefreshCw className={`mr-2 h-4 w-4${loading ? ' animate-spin' : ''}`} />刷新详情
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {user && <UserBanControl user={user} tokenVersion={tokenVersion} onUnauthorized={onUnauthorized}
+          onChanged={outcome => { setBanOutcome(outcome); setRevision(value => value + 1) }} />}
+        <Button type="button" size="sm" variant="outline" disabled={loading || UI_PREVIEW_ONLY} onClick={() => setRevision(value => value + 1)}>
+          <RefreshCw className={`mr-2 h-4 w-4${loading ? ' animate-spin' : ''}`} />刷新详情
+        </Button>
+      </div>
     </div>
+    {banOutcome && <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-300" role="status">{banOutcome.message}</p>}
+    {banOutcome?.warning && <Notice kind="warning">{banOutcome.warning}</Notice>}
     {UI_PREVIEW_ONLY ? <p className="py-8 text-center text-sm text-muted-foreground">数据获取已暂停</p>
       : loading ? <div className="flex min-h-44 items-center justify-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="h-5 w-5 animate-spin text-primary" />正在读取用户详情…</div>
         : current?.error ? <Notice kind="error">{current.error}</Notice> : null}

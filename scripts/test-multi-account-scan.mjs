@@ -28,7 +28,15 @@ const relation = {
   first_seen: start + 100, last_seen: end - 100, description: '共享公网登录出口，单独不足以证明同一人。',
 }
 const tokenRelation = { ...relation, type: 'shared_token', source: 'api_call', strength: 'high', key: '9', description: '调用日志观测到多个账号使用同一令牌。' }
-const opaqueIPRelation = { ...relation, key: 'b82c45e941b2097f' }
+const opaqueIPRelation = { ...relation, key: 'b82c45e941b2097f',
+  login_patterns: [{
+    peer_user_id: 502, client_key: '1b499392ebdb2e11',
+    client_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    close_pairs: 4, distinct_days: 2, min_gap_seconds: 40, max_gap_seconds: 85,
+    first_seen: end - 2 * 86400, last_seen: end - 100,
+    samples: [{ account_at: end - 200, peer_at: end - 160, gap_seconds: 40 }],
+  }], login_patterns_truncated: false,
+}
 const opaqueTokenRelation = { ...tokenRelation, key: '08f0c706aaad9e24' }
 const opaqueNumericTokenRelation = { ...tokenRelation, key: '1234567890123456' }
 const features = {
@@ -172,6 +180,8 @@ try {
       body: JSON.stringify({ success: true, data: { items: candidates, total: candidates.length, has_more: false } }) }))
     await page.route('**/api/risk/assessments?*', route => route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ success: true, data: { items: [], total: 0, has_more: false } }) }))
+    await page.route('**/api/risk/assess', route => route.fulfill({ status: 200, contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: { ...assessment, ai: { ...assessment.ai, risk_level: 'low', recommendation: 'observe' } } }) }))
     await page.route('**/api/risk/jobs?*', route => route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ success: true, data: { items: jobs, total: jobs.length, has_more: false } }) }))
     await page.route('**/api/risk/scan', async route => {
@@ -218,6 +228,14 @@ try {
     await multi.getByText(`关联出口 #${opaqueIPRelation.key}`, { exact: true }).waitFor()
     await multi.getByText(`关联令牌 #${opaqueTokenRelation.key}`, { exact: true }).waitFor()
     await multi.getByText(`关联令牌 #${opaqueNumericTokenRelation.key}`, { exact: true }).waitFor()
+    const loginPattern = multi.getByRole('group', { name: '登录时间与客户端组合', exact: true })
+    await loginPattern.getByText('同登录 IP、相同客户端描述、5 分钟内切换账号', { exact: true }).waitFor()
+    await loginPattern.getByText('4 次相近登录 · 覆盖 2 天', { exact: true }).waitFor()
+    await loginPattern.getByText('最短间隔 40 秒', { exact: true }).waitFor()
+    await loginPattern.getByText('Chrome 131', { exact: true }).waitFor()
+    assert.match(await loginPattern.innerText(), /相隔 40 秒/)
+    await loginPattern.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: path.join(output, `${width}-login-combination.jpg`), type: 'jpeg', quality: 75 })
     assert.equal(await multi.getByRole('button', { name: new RegExp(`${opaqueIPRelation.key}|${opaqueTokenRelation.key}|${opaqueNumericTokenRelation.key}`) }).count(), 0,
       'Opaque evidence keys must never be sent to IP/token drilldown endpoints')
     assert.match(await multi.innerText(), /7 天/)
@@ -231,6 +249,15 @@ try {
     await closeVisibleDialog(page, ipDialog)
     await detail.locator('.admin-dialog-body').evaluate(element => { element.scrollTop = element.scrollHeight })
     await closeVisibleDialog(page, detail)
+    await page.getByPlaceholder('输入账号 ID', { exact: true }).fill('501')
+    await page.getByRole('button', { name: '发起 AI 审核', exact: true }).click()
+    const resultCard = page.getByText('AI 评估结果', { exact: true }).locator('xpath=../../..')
+    const conclusion = resultCard.getByText('AI 多号复核结论', { exact: true }).locator('..')
+    await conclusion.getByText('疑似一人多号', { exact: true }).waitFor()
+    assert.equal(await conclusion.getByText('低风险', { exact: true }).count(), 0,
+      'A generic low rule result must not override the multi-account suspicion')
+    await resultCard.getByText('人工复核', { exact: true }).first().waitFor()
+    await resultCard.getByRole('button', { name: '关闭', exact: true }).click()
 
     await page.getByRole('button', { name: /规则与 AI 配置/ }).click()
     assert.equal(await page.getByRole('checkbox', { name: /自动复核多号关联/ }).isChecked(), true)

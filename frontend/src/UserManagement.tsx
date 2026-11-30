@@ -19,6 +19,8 @@ import { cn } from './lib/utils'
 import UserLoginObservations from './UserLoginObservations'
 import UserRiskAnalysisPanel from './UserRiskAnalysisPanel'
 import UserCheckinPanel from './UserCheckinPanel'
+import UserBanControl from './UserBanControl'
+import type { UserBanOutcome } from './UserBanControl'
 import './user-management.css'
 
 type CallActivity = {
@@ -213,6 +215,7 @@ export default function UserManagement({
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [detailRefresh, setDetailRefresh] = useState(0)
+  const [detailBanOutcome, setDetailBanOutcome] = useState<UserBanOutcome | null>(null)
   const [target, setTarget] = useState<ActionTarget | null>(null)
   const [reason, setReason] = useState('')
   const [banNote, setBanNote] = useState('')
@@ -497,6 +500,7 @@ export default function UserManagement({
   function openDetails(user: UserRecord) {
     if (UI_PREVIEW_ONLY) return
     setDetailTab('overview')
+    setDetailBanOutcome(null)
     setSelected(user)
   }
 
@@ -732,6 +736,12 @@ export default function UserManagement({
                 <DetailMetric label="最近调用" value={relativeTime(shownUser.call_activity.last_attempt_at, timezone).text} hint={timestamp(shownUser.call_activity.last_attempt_at, timezone)} />
               </div>
             </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <UserBanControl user={shownUser} tokenVersion={tokenVersion} onUnauthorized={onUnauthorized}
+                onChanged={outcome => { setDetailBanOutcome(outcome); setDetailRefresh(value => value + 1); setRefresh(value => value + 1) }} />
+            </div>
+            {detailBanOutcome && <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-300" role="status">{detailBanOutcome.message}</p>}
+            {detailBanOutcome?.warning && <Notice kind="warning">{detailBanOutcome.warning}</Notice>}
             <Tabs value={detailTab} onValueChange={setDetailTab} className="um-detail-tabs">
               <TabsList className="um-detail-tab-list"><TabsTrigger value="overview" className="flex-1">账号概览</TabsTrigger><TabsTrigger value="usage" className="flex-1">调用活跃</TabsTrigger><TabsTrigger value="login" className="flex-1">登录与设备</TabsTrigger><TabsTrigger value="risk" className="flex-1">风控分析</TabsTrigger><TabsTrigger value="checkins" className="flex-1">签到分析</TabsTrigger></TabsList>
               <TabsContent value="overview" className="mt-5">

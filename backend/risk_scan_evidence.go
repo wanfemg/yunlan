@@ -526,7 +526,7 @@ func (s *dashboardService) enrichRiskPreparedAssessment(
 		}
 		if assessment.MultiAccountEvidenceTruncated {
 			assessment.DataNotes = append(assessment.DataNotes,
-				"多号关联证据按人数展示前 10 组、每组前 20 个账号；扫描分组和证据指纹仍覆盖全部直接关系。")
+				"多号关联证据优先展示登录时间与客户端组合，最多 10 组、每组 20 个账号；扫描分组和证据指纹仍覆盖全部直接关系。")
 		}
 	}
 	assessment.Review = nil

@@ -89,6 +89,8 @@ jobs:
           SITEADMIN_REAL_AI_SCAN=1 node scripts/test-risk-ai-scan.mjs
           node scripts/test-client-matrix-ui.mjs
           node scripts/test-multi-account-scan.mjs
+          node scripts/test-user-detail-ban.mjs
+          SITEADMIN_REAL_DETAIL_BAN=1 node scripts/test-user-detail-ban.mjs
       - name: Reproduce and migrate legacy multi-file labels
         run: |
           docker network create yunlan-ci-upstream
