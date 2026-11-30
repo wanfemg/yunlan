@@ -237,6 +237,8 @@ export default function UserManagement({
   const [lifecycleLoading, setLifecycleLoading] = useState(false)
   const [lifecycleError, setLifecycleError] = useState('')
   const actionAttempt = useRef<{ key: string; reason: string; note: string } | null>(null)
+  const directBanAttempt = useRef<{ id: number; key: string } | null>(null)
+  const actingRef = useRef(false)
   const purgeAttempt = useRef<{ key: string; reason: string } | null>(null)
   const listRequest = useRef(0)
   const detailRequest = useRef(0)
@@ -395,6 +397,37 @@ export default function UserManagement({
     setActionWarning('')
   }
 
+  async function directBan(user: UserRecord) {
+    if (UI_PREVIEW_ONLY || actingRef.current || user.role >= 10 || user.status !== 1) return
+    if (!directBanAttempt.current || directBanAttempt.current.id !== user.id) {
+      directBanAttempt.current = { id: user.id, key: actionKey() }
+    }
+    setActing(true)
+    actingRef.current = true
+    setActionError('')
+    setSuccess('')
+    setActionWarning('')
+    const session = currentSession.current
+    try {
+      const result = await requestJSON<{ warning?: string; action?: { remark_sync?: { state: string; error?: string } } }>(
+        `/api/users/${user.id}/ban`, {
+          method: 'POST', headers: { 'Idempotency-Key': directBanAttempt.current.key },
+          body: JSON.stringify({ reason: '后台人工封禁' }),
+        })
+      if (session !== currentSession.current) return
+      if (result.warning || result.action?.remark_sync && result.action.remark_sync.state !== 'synced') {
+        setActionWarning(result.warning || `账号已封禁，但用户备注未确认同步：${result.action?.remark_sync?.error || '请在风控中心的封禁列表检查用户备注。'}`)
+      }
+      setSuccess(`${user.username} 已封禁。`)
+      setRefresh(value => value + 1)
+    } catch (cause) {
+      if (session === currentSession.current) failed(cause, setActionError)
+    } finally {
+      actingRef.current = false
+      if (session === currentSession.current) setActing(false)
+    }
+  }
+
   async function confirmAction(event: FormEvent) {
     event.preventDefault()
     const deleteAction = target?.action === 'soft-delete' || target?.action === 'hard-delete'
@@ -518,8 +551,8 @@ export default function UserManagement({
         aria-label={`查看 ${user.username} 的详情`}><Eye className="h-4 w-4 mr-1" />详情</Button>
       <Button variant="ghost" size="sm" className={cn('h-8 px-2', user.status === 1 ? 'text-destructive hover:text-destructive hover:bg-destructive/10' : 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50')} type="button"
         disabled={UI_PREVIEW_ONLY || user.role >= 10 || (user.status !== 1 && user.status !== 2) || acting}
-        title={user.role >= 10 ? '管理员账号受保护' : user.status === 1 ? '封禁账号' : '解除本站记录的封禁'}
-        onClick={() => openAction(user, user.status === 1 ? 'ban' : 'unban')}>
+        title={user.role >= 10 ? '管理员账号受保护' : user.status === 1 ? '点击后立即封禁账号' : '解除本站记录的封禁'}
+        onClick={() => user.status === 1 ? void directBan(user) : openAction(user, 'unban')}>
         {user.status === 1 ? <ShieldBan className="h-4 w-4 mr-1" /> : <ShieldCheck className="h-4 w-4 mr-1" />}{user.status === 1 ? '封禁' : '解封'}
       </Button>
       <Button variant="ghost" size="sm" className="h-8 px-2 text-destructive hover:text-destructive hover:bg-destructive/10" type="button"

@@ -656,6 +656,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   const [warning, setWarning] = useState('')
   const [busy, setBusy] = useState('')
   const operation = useRef<AbortController | null>(null)
+  const directBanAttempt = useRef<{ id: number; key: string } | null>(null)
   const mounted = useRef(true)
   const [userID, setUserID] = useState(() => {
     const initial = new URLSearchParams(window.location.search).get('user_id') ?? ''
@@ -1122,6 +1123,33 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     setDialogError('')
   }
 
+  async function directBan(userID: number) {
+    if (UI_PREVIEW_ONLY) return
+    if (!Number.isSafeInteger(userID) || userID <= 0) {
+      setError('填写一个有效的账号 ID 后再封禁。')
+      return
+    }
+    if (!directBanAttempt.current || directBanAttempt.current.id !== userID) {
+      directBanAttempt.current = { id: userID, key: actionKey() }
+    }
+    await run('action', async signal => {
+      const result = await requestJSON<{ action: RiskAction; warning?: string }>('/api/risk/actions', {
+        method: 'POST', headers: { 'Idempotency-Key': directBanAttempt.current!.key },
+        body: JSON.stringify({ user_id: userID, action: 'ban', reason: '后台人工封禁' }),
+      }, signal)
+      if (signal.aborted) return
+      if (result.action?.user_id !== userID || result.action.action !== 'ban' ||
+        !['verified', 'noop'].includes(result.action.state) || result.action.after?.status !== 2) {
+        throw new Error('服务器尚未确认该账号已封禁，请刷新后在封禁列表核对。')
+      }
+      const warning = result.warning || (result.action.remark_sync && result.action.remark_sync.state !== 'synced'
+        ? `账号已封禁，但用户备注未确认同步：${result.action.remark_sync?.error || '请在封禁列表检查用户备注。'}` : '')
+      setWarning(warning)
+      if (!warning) setMessage(`账号 #${userID} 已封禁。`)
+      setRevision(value => value + 1)
+    }, true)
+  }
+
   async function submitAction(event: FormEvent) {
     event.preventDefault()
     if (UI_PREVIEW_ONLY) return
@@ -1421,7 +1449,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (!detail) return null
     if (detail.kind === 'assessments') {
       const item = detail.record as Assessment
-      return <AssessmentView value={item} onViewUser={viewUser} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => openAction('ban', undefined, item.user_id)} />
+      return <AssessmentView value={item} onViewUser={viewUser} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(item.user_id)} />
     }
     if (detail.kind === 'jobs') {
       const item = detail.record as ScanJob
@@ -1565,7 +1593,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           </div>
           <div className="rounded-lg border bg-muted/30 p-3"><div className="mb-1 text-xs text-muted-foreground">AI 分析理由</div><p className="text-sm leading-relaxed">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div>
         </>}
-        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => openAction('ban', undefined, assessment.user_id)} />
+        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id)} />
       </CardContent>
     </Card>
   }
@@ -1646,7 +1674,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     {message && <Notice kind="success">{message}</Notice>}
     <Tabs value={tab} onValueChange={value => chooseTab(value as Tab)} className="min-w-0 space-y-6">
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
-      <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
+      <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => void directBan(id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
       <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} multiAccountEnabled={config ? config.multi_account_enabled !== false : undefined} multiAccountWindowSeconds={config?.multi_account_window_seconds || 604800} onReviewGroup={selection => openScan('matrix', selection)} /></TabsContent>
       <TabsContent value="notifications" className="mt-0"><RiskNotificationsPanel tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
@@ -1666,7 +1694,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
         <Card><CardContent className="space-y-4 pt-5"><div><h3 className="text-sm font-semibold">按账号查询</h3><p className="mt-1 text-xs text-muted-foreground">查看当前规则分析不会调用模型；发起审核会保存一条账号评估。</p></div><form className="rc-analyze-form" onSubmit={event => { event.preventDefault(); void analyze(false) }}><label className="rc-field rc-user-field"><span>账号 ID</span><Input inputMode="numeric" pattern="[0-9]+" placeholder="输入账号 ID" value={userID} onChange={event => changeAnalysisUser(event.target.value)} required /></label><Button variant="outline" size="sm" type="submit" disabled={mutationBlocked || !userID.trim()}><Search className="mr-2 h-4 w-4" />查看分析</Button><Button size="sm" type="button" disabled={mutationBlocked || !userID.trim()} onClick={() => void analyze(true)}><ShieldAlert className="mr-2 h-4 w-4" />{config?.ai.enabled ? '发起 AI 审核' : '发起规则审核'}</Button></form></CardContent></Card>
         {renderAssessmentResult()}
       </TabsContent>
-      <TabsContent value="ip" className="mt-0"><RiskIPMonitor tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} /></TabsContent>
+      <TabsContent value="ip" className="mt-0"><RiskIPMonitor tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => void directBan(id)} /></TabsContent>
       <TabsContent value="actions" className="mt-0"><Card className="overflow-hidden"><CardHeader className="border-b py-4"><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-lg">封禁列表</CardTitle><div className="inline-flex rounded-lg border bg-muted/40 p-1" role="group" aria-label="封禁列表类型"><Button type="button" size="sm" variant={banView === 'current' ? 'default' : 'ghost'} onClick={() => setBanView('current')}>当前封禁</Button><Button type="button" size="sm" variant={banView === 'history' ? 'default' : 'ghost'} onClick={() => setBanView('history')}>处置历史</Button></div></div><p className="text-xs text-muted-foreground">当前封禁按账号状态读取，处置历史包含封禁、解除及状态核对。</p></CardHeader><CardContent className="p-0">{banView === 'current' ? renderBannedUsers() : renderHistoryTable()}</CardContent></Card></TabsContent>
       <TabsContent value="audit" className="mt-0"><Card className="overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">审计日志</CardTitle><p className="text-xs text-muted-foreground">保存执行人、原因、状态快照与备注修改，查看目标用户会打开账号卡片。</p></CardHeader><CardContent className="p-0">{renderHistoryTable()}</CardContent></Card></TabsContent>
     </Tabs>

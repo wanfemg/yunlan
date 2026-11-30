@@ -346,7 +346,7 @@ export default function RiskRealtimeRanking({
                   disabled={UI_PREVIEW_ONLY || !banned && (!canBan || actionsDisabled) || !item.identity_known}
                   onClick={() => banned ? callbacks.current.onViewUser(item.user_id, item.username || undefined) : callbacks.current.onBanUser(item.user_id)}
                   aria-label={banned ? `查看已封禁用户 ${name}` : `封禁用户 ${name}`}
-                  title={banned ? '查看已封禁账号详情' : canBan ? '人工封禁，填写原因与用户备注' : item.role >= 10 ? '管理员账号受保护' : '账号资料或状态不可用'}>
+                  title={banned ? '查看已封禁账号详情' : canBan ? '点击后立即封禁' : item.role >= 10 ? '管理员账号受保护' : '账号资料或状态不可用'}>
                   {banned ? <ShieldCheck className="h-4 w-4" /> : <ShieldBan className="h-4 w-4" />}
                 </Button>
               </li>
