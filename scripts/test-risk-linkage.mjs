@@ -76,15 +76,21 @@ async function verifyLateAnalysisResponse(page) {
     assert.equal((await dataFrom(await replacement)).user_id, 103)
     assert.match((await canceled).failure()?.errorText || '', /ERR_ABORTED|cancel/i)
     await page.getByText('账号分析结果', { exact: true }).waitFor()
+    const result = page.getByText('账号分析结果', { exact: true }).locator('xpath=../../..')
+    const currentAccount = result.getByRole('group', { name: '当前评估账号', exact: true })
+    assert.equal(await currentAccount.getByRole('button', { name: /用户 #103）的详情/ }).count(), 1)
+    assert.equal(await currentAccount.getByRole('button', { name: /用户 #102）的详情/ }).count(), 0)
+    const currentResultText = await result.innerText()
     releaseOld()
     await finished
     assert.equal(transportError, undefined)
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    const result = page.getByText('账号分析结果', { exact: true }).locator('xpath=../../..')
     assert.equal(await account.inputValue(), '103')
-    assert.ok(await result.getByRole('button', { name: /用户 #103）的详情/ }).count() > 0)
-    assert.equal(await result.getByRole('button', { name: /用户 #102）的详情/ }).count(), 0,
+    assert.equal(await currentAccount.getByRole('button', { name: /用户 #103）的详情/ }).count(), 1)
+    assert.equal(await currentAccount.getByRole('button', { name: /用户 #102）的详情/ }).count(), 0,
       'Releasing the real delayed account 102 response must not replace account 103')
+    assert.equal(await result.innerText(), currentResultText,
+      'Releasing the real delayed response must preserve account 103 metrics and related evidence')
     console.log('Real delayed analysis passed: held actual 102 response, canceled old request, completed 103 and released old response without overwriting the current account.')
   } finally {
     releaseOld()
