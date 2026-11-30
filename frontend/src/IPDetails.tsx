@@ -11,6 +11,7 @@ import { IPDetailsContext, useIPDetails } from './IPDetailsContext'
 import type { IPDetailsActions, IPDetailsTarget, IPEventSource, UserDetailTab } from './IPDetailsContext'
 import type { TokenWindow } from './TokenManagement'
 import { UserIdentityButton } from './components/UserIdentityButton'
+import { LoginClientSummary } from './components/LoginClientSummary'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Select } from './components/ui/select'
@@ -48,7 +49,7 @@ type TokenActivity = {
 }
 type ObservedEvent = {
   id: string; source: IPEventSource; occurred_at: number; result: string; user_id: number
-  token_id?: number; method?: string; browser_id?: string; model?: string; device?: Record<string, string>
+  token_id?: number; method?: string; browser_id?: string; user_agent?: string; model?: string; device?: Record<string, string>
 }
 type BrowserActivity = {
   browser_id: string; user_ids: number[]; users: Identity[]; events: number; first_seen_at: number; last_seen_at: number
@@ -358,13 +359,13 @@ function IPDetailsDialog({ target, tokenVersion, onUnauthorized, onClose, canGoB
           </TableRow>)}{!data.tokens.length && <TableRow><TableCell colSpan={5}><EmptyState title="当前范围未观测到令牌记录" /></TableCell></TableRow>}</TableBody>
         </Table>}
         {!loading && view === 'events' && <Table containerClassName="scroll-region ip-detail-table" containerLabel="当前 IP 事件记录" className="min-w-[650px]">
-          <TableHeader><TableRow><TableHead>时间</TableHead><TableHead>结果</TableHead><TableHead>账号</TableHead><TableHead>{source === 'api_call' ? '令牌 / 模型' : '认证 / 浏览器'}</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>时间</TableHead><TableHead>结果</TableHead><TableHead>账号</TableHead><TableHead>{source === 'api_call' ? '令牌 / 模型' : '登录客户端'}</TableHead></TableRow></TableHeader>
           <TableBody>{data.events.map(event => <TableRow key={`${event.source}:${event.id}`}>
             <TableCell className="whitespace-nowrap text-xs">{timestamp(event.occurred_at, zone)}</TableCell>
             <TableCell><Badge variant={event.result === 'success' ? 'success' : event.result === 'failure' ? 'destructive' : 'outline'}>{event.result === 'success' ? '成功' : event.result === 'failure' ? '失败' : '待确认'}</Badge></TableCell>
             <TableCell>{userButton(event.user_id)}</TableCell>
             <TableCell>{source === 'api_call' ? <div className="space-y-1">{event.token_id ? <button type="button" className="ip-inline-button" onClick={() => viewToken(event.token_id!)}><KeyRound className="h-3 w-3" />令牌 #{event.token_id}</button> : <span className="text-xs text-muted-foreground">未记录令牌</span>}<p className="text-xs text-muted-foreground">{event.model || '模型未知'}</p></div>
-              : <div className="max-w-64 space-y-1"><span className="text-xs">{event.method || '方式未知'}</span><p className="break-all font-mono text-xs text-muted-foreground">{event.browser_id || '未记录浏览器'}</p>{event.device?.browser && <p className="text-xs text-muted-foreground">{event.device.browser} · {event.device.platform}</p>}</div>}</TableCell>
+              : <div className="min-w-48 max-w-72 space-y-2"><LoginClientSummary userAgent={event.user_agent} device={event.device} compact /><span className="text-xs text-muted-foreground">{event.method || '登录方式未记录'}</span>{event.browser_id && <p className="break-all font-mono text-xs text-muted-foreground">历史标识：{event.browser_id}</p>}{event.user_agent && <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">原始 User-Agent</summary><p className="mt-2 break-all leading-relaxed">{event.user_agent}</p></details>}</div>}</TableCell>
           </TableRow>)}{!data.events.length && <TableRow><TableCell colSpan={4}><EmptyState title="当前范围没有事件记录" /></TableCell></TableRow>}</TableBody>
         </Table>}
         {!loading && view === 'devices' && <div className="scroll-region ip-detail-devices" role="region" tabIndex={0} aria-label="已认证浏览器">

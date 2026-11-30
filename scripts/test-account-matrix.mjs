@@ -86,7 +86,7 @@ try {
     assert.equal(Number(observationQueries.at(-1)?.start), start, 'Account drilldown lost matrix start')
     assert.equal(Number(observationQueries.at(-1)?.end), end, 'Account drilldown lost matrix end')
     await page.keyboard.press('Escape')
-    await matrix.getByRole('table').evaluate(element => { element.parentElement.scrollLeft = 0 })
+    if (width >= 768) await matrix.getByRole('table').evaluate(element => { element.parentElement.scrollLeft = 0 })
     await matrix.getByRole('button', { name: '8.8.8.8', exact: true }).first().click()
     await page.waitForTimeout(250)
     assert.equal(Number(ipQueries.at(-1)?.start), start, 'IP drilldown lost matrix start')

@@ -1,8 +1,8 @@
 import { isValidElement, useEffect } from 'react'
 import type { ReactNode } from 'react'
-import { Activity, AlertCircle, ChevronLeft, ChevronRight, Database, Info } from 'lucide-react'
+import { Activity, AlertCircle, ChevronLeft, ChevronRight, Database, Info, X } from 'lucide-react'
 import { Button } from './components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
+import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
 import { StatCard } from './components/StatCard'
 import { cn } from './lib/utils'
 import { useToast } from './components/Toast'
@@ -70,9 +70,12 @@ export function AdminDialog({ title, onClose, children, wide = false }: {
   title: string; onClose: () => void; children: ReactNode; wide?: boolean
 }) {
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent className={cn(wide && 'sm:max-w-4xl')} aria-describedby={undefined}>
-      <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
-      <div className="min-w-0">{children}</div>
+    <DialogContent className={cn('admin-dialog', wide && 'sm:max-w-4xl')} showCloseButton={false} aria-describedby={undefined}>
+      <div className="admin-dialog-heading">
+        <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <DialogClose asChild><Button type="button" variant="ghost" size="icon" className="admin-dialog-close" aria-label="关闭" title="关闭"><X className="h-5 w-5" /></Button></DialogClose>
+      </div>
+      <div className="admin-dialog-body">{children}</div>
     </DialogContent>
   </Dialog>
 }

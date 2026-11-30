@@ -1,4 +1,16 @@
 .ops-page { @apply min-w-0 space-y-6 text-sm text-foreground; }
+.admin-dialog[data-siteadmin-dialog-content] { display: flex; min-height: 0; max-height: 85vh; max-height: 85dvh; flex-direction: column; gap: 0; overflow: hidden; padding: 0; border-radius: 8px; }
+.admin-dialog-heading { display: flex; flex: 0 0 auto; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px 10px 20px; border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--background)); }
+.admin-dialog-heading > :first-child { flex: 1 1 auto; }
+.admin-dialog-heading h2 { overflow-wrap: anywhere; padding-block: 5px; line-height: 1.5; letter-spacing: 0; }
+.admin-dialog-heading .admin-dialog-close { flex: 0 0 44px; width: 44px; height: 44px; touch-action: manipulation; }
+.admin-dialog-body { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 20px; scrollbar-width: thin; }
+@media (max-width: 639px) {
+  .admin-dialog[data-siteadmin-dialog-content] { max-height: calc(100vh - 16px); max-height: calc(100dvh - max(16px, env(safe-area-inset-top))); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .admin-dialog-heading { padding: 8px 8px 8px 16px; }
+  .admin-dialog-heading h2 { font-size: 1rem; }
+  .admin-dialog-body { padding: 16px 16px max(16px, env(safe-area-inset-bottom)); }
+}
   .ops-actions { @apply flex flex-wrap items-center gap-2; }
   .ops-btn { @apply inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-input bg-background px-4 py-2 text-sm font-medium shadow-sm transition-all duration-200 hover:bg-accent hover:text-accent-foreground active:scale-[.98] disabled:pointer-events-none disabled:opacity-50; }
   .ops-btn.primary { @apply border-transparent bg-primary text-primary-foreground hover:bg-primary/90; }

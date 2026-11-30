@@ -1,0 +1,32 @@
+.login-client-summary {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: .625rem;
+  text-align: left;
+}
+.login-client-summary__icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding-top: .125rem;
+  color: hsl(var(--primary));
+}
+.login-client-summary__icon svg { width: 1.125rem; height: 1.125rem; }
+.login-client-summary__text { display: grid; min-width: 0; gap: .375rem; }
+.login-client-summary__heading, .login-client-summary__meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .625rem;
+  overflow-wrap: anywhere;
+}
+.login-client-summary__heading { color: hsl(var(--foreground)); font-size: .8125rem; line-height: 1.5; }
+.login-client-summary__heading strong { font-weight: 600; }
+.login-client-summary__os { font-weight: 400; }
+.login-client-summary__meta { color: hsl(var(--muted-foreground)); font-size: .6875rem; line-height: 1.6; }
+.login-client-summary__source { color: hsl(var(--muted-foreground)); }
+.login-client-summary--compact { gap: .5rem; }
+.login-client-summary--compact .login-client-summary__icon svg { width: 1rem; height: 1rem; }
+.login-client-summary--compact .login-client-summary__heading { font-size: .75rem; }

@@ -392,6 +392,7 @@ type networkIPDetailEvent struct {
 	TokenID    int64             `json:"token_id"`
 	Method     string            `json:"method"`
 	BrowserID  string            `json:"browser_id"`
+	UserAgent  string            `json:"user_agent,omitempty"`
 	Model      string            `json:"model"`
 	Device     map[string]string `json:"device"`
 }
@@ -460,6 +461,7 @@ func projectNetworkInvestigationEvent(event networkEvent) networkIPDetailEvent {
 		result.TokenID, result.Model = event.TokenID, event.Metadata["model"]
 	} else {
 		result.Method, result.BrowserID = event.Method, event.BrowserID
+		result.UserAgent = event.UserAgent
 		result.Device = userObservationDeviceFields(event.Device)
 	}
 	return result

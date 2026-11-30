@@ -21,6 +21,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify native audit client descriptions
+        run: |
+          corepack enable
+          corepack prepare pnpm@9.15.9 --activate
+          pnpm --dir frontend install --frozen-lockfile
+          node scripts/test-login-client.mjs
       - name: Check shell entry points
         run: bash -n install.sh deploy.sh scripts/manage-install.sh
       - name: Check finance JavaScript
@@ -78,6 +87,7 @@ jobs:
           SITEADMIN_TEST_AI_BIND_ADDRESS=0.0.0.0 \
           SITEADMIN_TEST_AI_HOST="$(docker network inspect yunlan_default --format '{{(index .IPAM.Config 0).Gateway}}')" \
           SITEADMIN_REAL_AI_SCAN=1 node scripts/test-risk-ai-scan.mjs
+          node scripts/test-client-matrix-ui.mjs
       - name: Reproduce and migrate legacy multi-file labels
         run: |
           docker network create yunlan-ci-upstream

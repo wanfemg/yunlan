@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs'
 import { ScrollRegion } from './components/ScrollRegion'
+import { LoginClientSummary } from './components/LoginClientSummary'
 import './user-management.css'
 
 type IPInfo = {
@@ -208,6 +209,7 @@ function LatestObservationCard({ title, description, observation, empty, timezon
       {observation ? <>
         <IPIdentity observation={observation} scope={scope} />
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{time(observation.occurred_at, timezone)}</span><ObservationResult result={observation.result} /></div>
+        {observation.source === 'login' && <LoginClientSummary userAgent={observation.user_agent} device={observation.device} />}
         <details className="um-network-details"><summary>网络归属与代理属性<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><div className="pt-3"><IPProperties info={observation.ip_info} /></div></details>
       </> : <p className="py-3 text-sm leading-relaxed text-muted-foreground">{empty}</p>}
     </CardContent>
@@ -235,7 +237,8 @@ function AuthenticationTimeline({ observations, timezone, unverified = false, sc
             <div className="space-y-2 border-t pt-3 text-xs text-muted-foreground">
               <p>认证方式：{observation.method ? methodNames[observation.method] ?? observation.method : '未记录'}</p>
               {observation.browser_id && <p className="break-all">历史浏览器标识：{observation.browser_id}</p>}
-              <dl className="um-observation-device-fields">{deviceFields.filter(([key]) => observation.device?.[key]).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{observation.device[key]}</dd></div>)}</dl>
+              <LoginClientSummary userAgent={observation.user_agent} device={observation.device} />
+              <dl className="um-observation-device-fields">{deviceFields.filter(([key]) => key !== 'browser' && key !== 'platform' && observation.device?.[key]).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{observation.device[key]}</dd></div>)}</dl>
               {observation.user_agent && <details className="um-network-details"><summary>User-Agent<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><p className="mt-2 break-all leading-relaxed">{observation.user_agent}</p></details>}
             </div>
           </div>
@@ -283,15 +286,19 @@ function LoginClients({ observations, timezone, scope }: {
   scope: ObservationScope
 }) {
   return <ScrollRegion label="登录客户端记录，可上下滚动" size="md" fixed className="um-records-scroll">
-    <ol className="um-auth-list">{observations.map(observation => <li key={observation.id}>
-      <details className="um-auth-record">
+    <ol className="um-auth-list um-client-list">{observations.map(observation => <li key={observation.id}>
+      <details className="um-client-record">
         <summary>
-          <span className="um-auth-time">{time(observation.occurred_at, timezone)}<small>{methodNames[observation.method ?? ''] || observation.method || '登录'}</small></span>
-          <Monitor className="h-4 w-4 text-primary" aria-hidden="true" />
-          <span className="um-auth-ip"><ObservationIP observation={observation} scope={scope} /><small>{[observation.device?.browser, observation.device?.platform].filter(Boolean).join(' · ') || 'User-Agent'}</small></span>
+          <LoginClientSummary userAgent={observation.user_agent} device={observation.device} compact />
+          <span className="um-client-when">{time(observation.occurred_at, timezone)}<small>{methodNames[observation.method ?? ''] || observation.method || '方式未记录'}</small></span>
           <ChevronDown className="um-record-chevron h-4 w-4" aria-hidden="true" />
         </summary>
-        <div className="um-auth-expanded"><p className="break-all text-xs leading-relaxed">{observation.user_agent}</p></div>
+        <div className="um-auth-expanded">
+          <div className="um-client-network"><ObservationIP observation={observation} scope={scope} /><span>{location(observation.ip_info)}</span><ObservationResult result={observation.result} /></div>
+          {observation.user_agent
+            ? <details className="um-network-details"><summary>原始 User-Agent<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><p className="mt-2 break-all text-xs leading-relaxed">{observation.user_agent}</p></details>
+            : <p className="text-xs text-muted-foreground">本次登录未记录 User-Agent。</p>}
+        </div>
       </details>
     </li>)}</ol>
   </ScrollRegion>
@@ -378,7 +385,7 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, rang
   const calls = data?.calls.filter(item => item.identity === 'verified' && item.source === 'api_call').slice(0, limit) ?? []
   const attempts = data?.unverified_attempts.filter(item => item.identity === 'unverified_account_attempt' && item.result === 'failure' && item.source !== 'api_call').slice(0, limit) ?? []
   const devices = data?.devices.slice(0, limit) ?? []
-  const loginClients = logins.filter(item => item.user_agent)
+  const loginClients = logins
   const latestLogin = data?.latest_login?.identity === 'verified' && data.latest_login.source === 'login' && data.latest_login.result === 'success' ? data.latest_login : null
   const latestCall = data?.latest_call?.identity === 'verified' && data.latest_call.source === 'api_call' ? data.latest_call : null
   const observationScope = { userId, start: data?.window_start ?? 0, end: data?.window_end ?? 0 }
@@ -431,7 +438,7 @@ export function UserLoginObservations({ userId, username, tokenVersion = 0, rang
                   </TabsList></div>
                   <TabsContent value="logins" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">NewAPI 原生审计只记录成功登录；已有历史记录保留各自结果。</p>{logins.length ? <AuthenticationTimeline observations={logins} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前窗口没有该账号已同步的登录审计。</EmptyObservation>}</TabsContent>
                   <TabsContent value="calls" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">调用出口来自使用日志，独立于登录设备，不并入浏览器指纹。</p>{calls.length ? <CallObservations observations={calls} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前窗口尚无该账号已导入的调用日志。</EmptyObservation>}</TabsContent>
-                  <TabsContent value="devices" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">客户端来自每次登录记录的 User-Agent，相同 User-Agent 不代表同一设备。NewAPI 原生审计不提供稳定浏览器标识。</p>{loginClients.length ? <LoginClients observations={loginClients} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前登录记录未提供 User-Agent。</EmptyObservation>}{devices.length > 0 && <details className="um-network-details"><summary>历史浏览器标识观测<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><div className="pt-3"><DeviceObservations devices={devices} timezone={timezone} scope={observationScope} observations={logins} /></div></details>}</TabsContent>
+                  <TabsContent value="devices" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">来源：NewAPI 原生登录审计及已保存历史。浏览器、系统与机型按 User-Agent 识别，不表示唯一设备。</p>{loginClients.length ? <LoginClients observations={loginClients} timezone={timezone} scope={observationScope} /> : <EmptyObservation>当前窗口没有已同步的登录客户端记录。</EmptyObservation>}{devices.length > 0 && <details className="um-network-details"><summary>历史浏览器标识观测<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /></summary><div className="pt-3"><DeviceObservations devices={devices} timezone={timezone} scope={observationScope} observations={logins} /></div></details>}</TabsContent>
                   <TabsContent value="attempts" className="mt-3 space-y-3"><p className="text-xs leading-relaxed text-muted-foreground">NewAPI 原生审计不记录失败登录，仅展示已有未认证尝试；输入该用户名不代表账号本人发起。</p>{attempts.length ? <AuthenticationTimeline observations={attempts} timezone={timezone} scope={observationScope} unverified /> : <EmptyObservation>原生审计不提供失败尝试，当前没有已保存的历史记录。</EmptyObservation>}</TabsContent>
                 </Tabs>
               </CardContent>

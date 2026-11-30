@@ -18,5 +18,34 @@ Radix UI、Tailwind CSS、ECharts、Lucide 及 Python 数据库驱动。
 `frontend/pnpm-lock.yaml` 和 `finance/requirements.txt`；
 各依赖仍遵循其自身许可证。
 
+- **UAParser.js 1.0.41**：`https://github.com/faisalman/ua-parser-js/tree/1.0.41`。
+  Copyright (c) 2012-2025 Faisal Salman。MIT License。
+  用于从 NewAPI 审计的 User-Agent 提取客户端展示信息，不作为稳定设备身份。
+  `@types/ua-parser-js 0.7.39` 的类型定义遵循 MIT License。
+
+UAParser.js 的 MIT 许可证全文：
+
+```text
+Copyright (c) 2012-2025 Faisal Salman <<f@faisalman.com>>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 IP 数据库和名单不随源码仓库发布。下载后的版本目录保留来源、校验摘要及上游说明，
 其授权和归属遵循相应数据供应者；详情见 `docs/analysis/ip-provider-selection.md`。

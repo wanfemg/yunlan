@@ -10,7 +10,7 @@ import { AdminDialog, EmptyState, Notice } from './ModuleUI'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog'
+import { DialogFooter } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Select } from './components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
@@ -1681,12 +1681,8 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       </div>
     </AdminDialog>}
 
-    <Dialog open={scanOpen} onOpenChange={open => { if (!uiBusy) setScanOpen(open) }}>
-      <DialogContent className="gap-6 sm:max-w-[600px]">
-        <DialogHeader className="space-y-2">
-          <DialogTitle className="flex items-center gap-2 text-lg"><Activity className="h-5 w-5 text-primary" />执行扫描</DialogTitle>
-          <DialogDescription>{scanMode === 'rules' ? '检查窗口内全部入选账号，仅保存规则评估，不调用 AI 或改变账号状态。' : scanMode === 'matrix' ? '仅复核当前关联组的明确成员，沿用矩阵固定窗口；共享出口不是同一人结论。' : scanMode === 'deep' ? '复核指定账号的新旧证据，管理员、白名单与人工误报保护保持生效。' : '全部入选账号先完成规则检查，仅有意义的新证据进入 AI 复核。'}</DialogDescription>
-        </DialogHeader>
+    {scanOpen && <AdminDialog title="执行扫描" onClose={() => { if (!uiBusy) setScanOpen(false) }}>
+        <p className="mb-5 text-sm leading-relaxed text-muted-foreground">{scanMode === 'rules' ? '检查窗口内全部入选账号，仅保存规则评估，不调用 AI 或改变账号状态。' : scanMode === 'matrix' ? '仅复核当前关联组的明确成员，沿用矩阵固定窗口；共享出口不是同一人结论。' : scanMode === 'deep' ? '复核指定账号的新旧证据，管理员、白名单与人工误报保护保持生效。' : '全部入选账号先完成规则检查，仅有意义的新证据进入 AI 复核。'}</p>
         <form className="space-y-5" onSubmit={submitScan}>
           {dialogError && <Notice kind="error">{dialogError}</Notice>}
           {UI_PREVIEW_ONLY && <Notice kind="info">数据获取已暂停，执行策略未读取。</Notice>}
@@ -1722,8 +1718,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
             <Button type="submit" disabled={mutationBlocked || scanMode === 'deep' && !scanIDs.trim() || scanMode === 'matrix' && !matrixReview}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}开始扫描</Button>
           </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+    </AdminDialog>}
 
     {confirmConfig && <AdminDialog title={UI_PREVIEW_ONLY ? '规则草稿确认' : '确认启用自动处置'} onClose={() => { if (!uiBusy) setConfirmConfig(null) }}>
       <div className="rc-dialog-form">

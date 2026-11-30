@@ -75,6 +75,53 @@ func TestNetworkEventsKeepAuthenticationAndCallsSeparate(t *testing.T) {
 	}
 }
 
+func TestNetworkInvestigationPreservesNativeLoginClientWithoutInventingDeviceIdentity(t *testing.T) {
+	service := networkTestService()
+	service.network = newNetworkStore(service)
+	agent := "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+	login, err := nativeLoginEvent(nativeLoginAuditRow{
+		id: 41, at: 150, user: 42, ip: "8.8.8.8",
+		other: `{"login_method":"password","user_agent":"` + agent + `"}`,
+	}, "audit_logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.network.Add(t.Context(), login); err != nil {
+		t.Fatal(err)
+	}
+	call := networkEvent{
+		ID: "call-client-separation", Source: networkSourceCall, UserID: 42, OccurredAt: 160, Result: "success",
+		IP: "8.8.8.8", TokenID: 7, UserAgent: "private-call-agent", BrowserID: "untrusted-call-browser",
+		Device: map[string]string{"browser": "Untrusted browser"},
+	}
+	if err := service.network.Add(t.Context(), call); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{networkSourceLogin, networkSourceCall} {
+		events, err := service.network.networkInvestigationEventsPage(t.Context(), networkEventFilter{
+			source: source, ip: "8.8.8.8", start: 100, end: 200,
+		}, 0, 10)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("paged investigation failed: source=%s count=%d err=%v", source, len(events), err)
+		}
+		raw, err := json.Marshal(events[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if source == networkSourceLogin {
+			if payload["user_agent"] != agent || payload["browser_id"] != "" || len(events[0].Device) != 0 {
+				t.Fatalf("native client was lost or promoted to a device identity: %s", raw)
+			}
+		} else if value, ok := payload["user_agent"]; ok && value != "" || payload["browser_id"] != "" || len(events[0].Device) != 0 {
+			t.Fatalf("call client was promoted to login evidence: %s", raw)
+		}
+	}
+}
+
 func TestNetworkImportIdentityIsSourceEventNotRequestID(t *testing.T) {
 	store := newNetworkStore(networkTestService())
 	first := networkTestEvent("log:1", networkSourceCall, "8.8.8.8", 1, 2)
