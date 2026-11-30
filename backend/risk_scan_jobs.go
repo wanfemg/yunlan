@@ -31,19 +31,21 @@ type riskScanCancel struct {
 }
 
 type riskScanUserProgress struct {
-	UserID           int64  `json:"user_id"`
-	AssessmentID     string `json:"assessment_id"`
-	RulesDone        bool   `json:"rules_done"`
-	RuleError        bool   `json:"rule_error"`
-	RuleHit          bool   `json:"rule_hit"`
-	RuleAutoEligible bool   `json:"rule_auto_eligible"`
-	RuleAction       string `json:"rule_action"`
-	AISelected       bool   `json:"ai_selected"`
-	AIReviewed       bool   `json:"ai_reviewed"`
-	ActionDone       bool   `json:"action_done"`
-	ActionError      bool   `json:"action_error"`
-	Banned           bool   `json:"banned"`
-	Excluded         bool   `json:"excluded"`
+	UserID              int64  `json:"user_id"`
+	AssessmentID        string `json:"assessment_id"`
+	RulesDone           bool   `json:"rules_done"`
+	RuleError           bool   `json:"rule_error"`
+	RuleHit             bool   `json:"rule_hit"`
+	RuleAutoEligible    bool   `json:"rule_auto_eligible"`
+	RuleAction          string `json:"rule_action"`
+	AISelected          bool   `json:"ai_selected"`
+	AIReviewed          bool   `json:"ai_reviewed"`
+	ActionDone          bool   `json:"action_done"`
+	ActionError         bool   `json:"action_error"`
+	Banned              bool   `json:"banned"`
+	Excluded            bool   `json:"excluded"`
+	MultiAccountRelated bool   `json:"multi_account_related"`
+	MultiAccountVerdict string `json:"multi_account_verdict,omitempty"`
 }
 
 type riskScanAIItem struct {
@@ -142,6 +144,9 @@ func (s *dashboardService) createRiskScanWithOptions(ctx context.Context, config
 		return riskScanJob{}, riskFailure(http.StatusBadRequest, "scan window is outside the readable log range")
 	}
 	config.WindowSeconds = end - start
+	if mode == "matrix" {
+		config.MultiAccountEnabled, config.MultiAccountWindowSeconds = true, end-start
+	}
 	if mode == "rules" {
 		config.AutoExecute, config.DryRun = false, true
 	}
@@ -153,13 +158,26 @@ func (s *dashboardService) createRiskScanWithOptions(ctx context.Context, config
 		seen[id] = true
 	}
 	if len(ids) == 0 {
-		events, err := s.riskEvents(ctx, start, end)
+		scopeStart := start
+		if config.MultiAccountEnabled && mode != "rules" {
+			multiStart, _ := s.riskMultiAccountWindow(config, end)
+			scopeStart = min(scopeStart, multiStart)
+		}
+		events, err := s.riskEvents(ctx, scopeStart, end)
 		if err != nil {
 			return riskScanJob{}, err
 		}
 		for _, event := range events {
-			if event.UserID > 0 {
+			if event.UserID > 0 && event.OccurredAt >= start {
 				seen[event.UserID] = true
+			}
+		}
+		if config.MultiAccountEnabled && mode != "rules" {
+			multiStart, multiEnd := s.riskMultiAccountWindow(config, end)
+			for _, group := range newRiskRelatedIndex(events, multiStart, multiEnd).groups {
+				for _, id := range group.memberIDs {
+					seen[id] = true
+				}
 			}
 		}
 		// Recheck recent candidates even when they have stopped producing logs.
@@ -169,7 +187,7 @@ func (s *dashboardService) createRiskScanWithOptions(ctx context.Context, config
 			return riskScanJob{}, err
 		}
 		for id, record := range latest {
-			if record.Level == "medium" || record.Level == "high" {
+			if record.payload != nil {
 				seen[id] = true
 			}
 		}
@@ -214,8 +232,11 @@ func (s *dashboardService) riskRuleAssessment(ctx context.Context, userID int64,
 		}
 		assessment.DataNotes = append(assessment.DataNotes, "Historical call coverage does not cover both comparison windows; automatic actions are disabled.")
 	}
-	if user.Role >= 10 {
+	if user.Role >= 10 || user.Status != 1 {
 		assessment.Whitelisted, assessment.AutoEligible, assessment.ProposedAction = true, false, "observe"
+		if user.Status != 1 {
+			assessment.DataNotes = append(assessment.DataNotes, "不可用账号已排除 AI 复核与自动处置。")
+		}
 	}
 	if err := s.enrichRiskPreparedAssessment(ctx, &assessment, config, prepared); err != nil {
 		return riskAssessment{}, err
@@ -232,7 +253,8 @@ func riskScanSelectAI(mode string, config riskConfig, assessment riskAssessment)
 		return false
 	}
 	return mode == "deep" || mode == "matrix" || assessment.Level == "medium" ||
-		assessment.Level == "high" || assessment.ProposedAction == "review" || assessment.ProposedAction == "ban"
+		assessment.Level == "high" || assessment.ProposedAction == "review" || assessment.ProposedAction == "ban" ||
+		config.MultiAccountEnabled && len(assessment.MultiAccountEvidence) > 0
 }
 
 func (s *dashboardService) riskScanCurrent(ctx context.Context, job riskScanJob) error {
@@ -284,6 +306,7 @@ func (s *dashboardService) watchRiskScan(ctx context.Context, cancel context.Can
 func recountRiskScan(job *riskScanJob, users map[int64]*riskScanUserProgress, items map[string]*riskScanAIItem) {
 	job.Scanned, job.Assessed, job.Banned, job.RulesChecked, job.RuleHits, job.AISkipped, job.AIAccounts = 0, 0, 0, 0, 0, 0, 0
 	job.AccountsExcluded = 0
+	job.MultiAccountAccounts, job.AIMultiAccountSuspected, job.AIMultiAccountInsufficient = 0, 0, 0
 	job.AIQueued, job.AIRunning, job.AICompleted, job.AIFailed, job.AICached = 0, 0, 0, 0, 0
 	for _, user := range users {
 		if user.RulesDone || user.RuleError {
@@ -307,6 +330,15 @@ func recountRiskScan(job *riskScanJob, users map[int64]*riskScanUserProgress, it
 		}
 		if user.Excluded {
 			job.AccountsExcluded++
+		}
+		if user.MultiAccountRelated {
+			job.MultiAccountAccounts++
+		}
+		switch user.MultiAccountVerdict {
+		case "suspected":
+			job.AIMultiAccountSuspected++
+		case "insufficient":
+			job.AIMultiAccountInsufficient++
 		}
 	}
 	recountRiskScanItems(job, items)
@@ -342,8 +374,21 @@ func buildRiskScanItems(job *riskScanJob, users map[int64]*riskScanUserProgress,
 		}
 	}
 	add := func(ids []int64) {
-		for offset := 0; offset < len(ids); offset += 5 {
-			members := ids[offset:min(offset+5, len(ids))]
+		for offset := 0; offset < len(ids); {
+			size := min(5, len(ids)-offset)
+			for size > 1 {
+				probe := riskAIReviewItem{ID: "scan-budget"}
+				accounts := make([]riskAIAccountInput, 0, size)
+				for _, id := range ids[offset : offset+size] {
+					probe.Assessments = append(probe.Assessments, *assessments[id])
+					accounts = append(accounts, riskAIBoundedAccount(*assessments[id]))
+				}
+				if _, err := riskAIBuildBatch(job.Config.AI, []riskAIPreparedItem{{item: probe, accounts: accounts}}); err == nil {
+					break
+				}
+				size--
+			}
+			members := ids[offset : offset+size]
 			fingerprints := make([]any, 0, len(members))
 			item := &riskScanAIItem{State: "queued", UserIDs: append([]int64(nil), members...)}
 			for _, id := range members {
@@ -357,6 +402,7 @@ func buildRiskScanItems(job *riskScanJob, users map[int64]*riskScanUserProgress,
 			item.ID = item.Fingerprint[:24]
 			items[item.ID] = item
 			job.ItemIDs = append(job.ItemIDs, item.ID)
+			offset += size
 		}
 	}
 	if job.Mode == "matrix" {
@@ -390,7 +436,15 @@ func buildRiskScanItems(job *riskScanJob, users map[int64]*riskScanUserProgress,
 
 func riskScanApplyAI(assessment *riskAssessment, user *riskScanUserProgress, result riskAIResult) {
 	assessment.AI = result
+	user.MultiAccountVerdict = ""
+	if result.Status == "assessed" && result.RiskLevel != "unknown" &&
+		result.MultiAccount != nil && riskAICachedMultiAccountValid(result.MultiAccount, *assessment) {
+		user.MultiAccountVerdict = result.MultiAccount.Verdict
+	}
 	assessment.AutoEligible, assessment.ProposedAction = user.RuleAutoEligible, user.RuleAction
+	if user.MultiAccountVerdict == "suspected" && assessment.ProposedAction == "observe" {
+		assessment.ProposedAction = "review"
+	}
 	if result.Status != "assessed" || result.RiskLevel == "unknown" {
 		assessment.AutoEligible = false
 		if assessment.ProposedAction == "ban" {
@@ -531,7 +585,12 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 		items[itemID] = item
 	}
 	recountRiskScan(&job, users, items)
-	events, err := s.riskEvents(ctx, job.WindowStart-30*86400-job.Config.WindowSeconds, job.WindowEnd)
+	readStart := job.WindowStart - 30*86400 - job.Config.WindowSeconds
+	if job.Config.MultiAccountEnabled {
+		multiStart, _ := s.riskMultiAccountWindow(job.Config, job.WindowEnd)
+		readStart = min(readStart, multiStart)
+	}
+	events, err := s.riskEvents(ctx, readStart, job.WindowEnd)
 	if err != nil {
 		return err
 	}
@@ -575,6 +634,9 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 			continue
 		}
 		assessment, assessmentErr := s.riskRuleAssessment(ctx, userID, job.Config, user.AssessmentID, job.WindowEnd, snapshot, prepared)
+		if assessmentErr == nil && job.Mode == "matrix" {
+			riskPrioritizeMatrixEvidence(&assessment, job.UserIDs, prepared)
+		}
 		if assessmentErr != nil && !job.ExplicitSelection && riskScanMissingAccount(assessmentErr) {
 			user.Excluded = true
 			assessmentErr = nil
@@ -597,6 +659,7 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 			}
 		} else {
 			user.RulesDone, user.RuleHit = true, len(assessment.Findings) > 0
+			user.MultiAccountRelated = len(assessment.MultiAccountEvidence) > 0
 			user.RuleAutoEligible, user.RuleAction = assessment.AutoEligible, assessment.ProposedAction
 			user.AISelected = riskScanSelectAI(job.Mode, job.Config, assessment)
 			user.ActionDone = !user.AISelected && (job.Mode == "rules" || !job.Config.AutoExecute ||
@@ -628,6 +691,9 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 			}
 			if user.Excluded {
 				job.AccountsExcluded++
+			}
+			if user.MultiAccountRelated {
+				job.MultiAccountAccounts++
 			}
 		}
 		job.UpdatedAt = store.now().Unix()
@@ -734,6 +800,7 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 					return errRiskScanStale
 				}
 				riskScanApplyAI(assessment, users[userID], result)
+				assessment.AIFromCache = progress.State == "cached"
 				wasReviewed := users[userID].AIReviewed
 				users[userID].AIReviewed = result.Status == "assessed" && result.RiskLevel != "unknown"
 				if users[userID].AIReviewed && !wasReviewed {
@@ -742,7 +809,7 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 				updates[riskScanUserKey(job.ID, userID)] = users[userID]
 				updates["assessment:"+assessment.ID] = assessment
 			}
-			recountRiskScanItems(&job, items)
+			recountRiskScan(&job, users, items)
 			job.UpdatedAt = store.now().Unix()
 			updates["job:"+job.ID], updates[riskScanItemKey(job.ID, item.ID)] = job, item
 			if err := store.putMany(ctx, updates); err != nil {

@@ -24,8 +24,8 @@ import AccountMatrix from './AccountMatrix'
 import type { MatrixReviewSelection } from './AccountMatrix'
 import RiskNotificationsPanel from './RiskNotificationsPanel'
 import { useIPDetails } from './IPDetailsContext'
-import { defaultReviewRules, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
-import type { ManualRiskReview, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
+import { defaultReviewRules, MultiAccountBadge, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
+import type { ManualRiskReview, MultiAccountResult, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
 import './risk-control.css'
 import './risk-ai-scan.css'
 
@@ -64,6 +64,8 @@ type RiskConfig = {
   dry_run: boolean
   scan_interval_seconds: number
   window_seconds: number
+  multi_account_enabled: boolean
+  multi_account_window_seconds: number
   min_requests: number
   max_requests_per_minute: number
   concurrent_token_ips: number
@@ -109,6 +111,7 @@ type AIResult = {
   evidence_ids?: string[]
   reason?: string
   recommendation?: string
+  multi_account?: MultiAccountResult
 }
 type AIModel = { id: string; owned_by?: string }
 type AIModels = { models: AIModel[]; total: number; endpoint: string }
@@ -130,6 +133,7 @@ type Assessment = {
   whitelisted: boolean
   dry_run: boolean
   ai: AIResult
+  ai_from_cache?: boolean
   action_id?: string
   action_error?: string
   data_notes: string[]
@@ -137,6 +141,10 @@ type Assessment = {
   history_coverage_start?: number
   related_evidence?: RelatedRiskEvidence[]
   related_evidence_truncated?: boolean
+  multi_account_window_start?: number
+  multi_account_window_end?: number
+  multi_account_evidence?: RelatedRiskEvidence[]
+  multi_account_evidence_truncated?: boolean
   model_failures_truncated?: boolean
   review?: ManualRiskReview
   latest_review?: ManualRiskReview
@@ -173,6 +181,9 @@ type ScanJob = {
   eta_seconds?: number | null
   input_tokens?: number | null
   output_tokens?: number | null
+  multi_account_accounts?: number
+  ai_multi_account_suspected?: number
+  ai_multi_account_insufficient?: number
 }
 type ScanMode = 'incremental' | 'rules' | 'deep' | 'matrix'
 type UserSnapshot = { id: number; username?: string; status: number; role: number; auth_version: number; auth_version_known: boolean }
@@ -315,7 +326,7 @@ const aiLabels: Record<string, string> = {
   complete: '已完成', assessed: '已完成', ok: '已完成', success: '已完成', unknown: '待确认',
   failed: '评估失败', error: '评估失败', unavailable: '暂不可用',
   invalid: '响应格式无效',
-  skipped: '未进入 AI 复核', cached: '复用未过期意见', pending: '等待 AI 复核',
+  skipped: '未进入 AI 复核', cached: '缓存复用', pending: '等待 AI 复核',
   queued: '等待 AI 复核', running: 'AI 复核中', cancelled: '复核已取消',
   protected: '保护账号，未进入 AI 复核', rules_only: '仅规则检查',
   budget_exceeded: '输入超出预算，复核未完成',
@@ -350,6 +361,12 @@ function count(value?: number | null) {
 function time(value?: number) {
   return value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
 }
+function duration(seconds: number) {
+  if (seconds % 86400 === 0) return `${seconds / 86400} 天`
+  if (seconds % 3600 === 0) return `${seconds / 3600} 小时`
+  if (seconds % 60 === 0) return `${seconds / 60} 分钟`
+  return `${seconds} 秒`
+}
 function briefID(value?: string) {
   return value ? value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-5)}` : value : '—'
 }
@@ -378,6 +395,9 @@ function ScanProgress({ job }: { job: ScanJob }) {
     ['证据未变复用项', job.ai_cached], ['实际请求次数', job.ai_requests],
     ['AI 已覆盖账号', job.ai_accounts], ['已确认处置', job.banned],
   ]
+  if (job.multi_account_accounts != null) metrics.push(['多号关联入选账号', job.multi_account_accounts])
+  if (job.ai_multi_account_suspected != null) metrics.push(['AI 疑似一人多号', job.ai_multi_account_suspected])
+  if (job.ai_multi_account_insufficient != null) metrics.push(['多号证据不足', job.ai_multi_account_insufficient])
   return <div className="rc-scan-progress">
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <strong className="font-medium">{job.mode ? scanModeLabels[job.mode] : '历史扫描'}</strong>
@@ -386,6 +406,7 @@ function ScanProgress({ job }: { job: ScanJob }) {
       <span className="text-xs text-muted-foreground">{job.mode === 'rules' || job.config?.dry_run ? '只读评估' : '按已保存策略核对处置'}</span>
     </div>
     <dl className="rc-scan-metrics">{metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{count(value)}</dd></div>)}</dl>
+    <p className="text-xs leading-relaxed text-muted-foreground">规则窗口 {duration(job.config.window_seconds)}{job.config.multi_account_enabled === true && (job.mode === 'incremental' || job.mode === 'deep') ? ` · 多号关联回溯 ${duration(job.config.multi_account_window_seconds || 604800)}` : ''}</p>
     <div className="rc-scan-timing">
       <span>已用时 <strong>{job.elapsed_ms == null ? '未知' : `${(job.elapsed_ms / 1000).toFixed(1)} 秒`}</strong></span>
       <span>预计剩余 <strong>{job.eta_seconds == null ? '未知' : `${Math.ceil(job.eta_seconds)} 秒`}</strong></span>
@@ -439,7 +460,7 @@ function isAborted(cause: unknown) {
   return cause instanceof DOMException && cause.name === 'AbortError'
 }
 function cloneConfig(config: RiskConfig): RiskConfig {
-  return { ...config, whitelist: [...config.whitelist], review_rules: { ...defaultReviewRules, ...config.review_rules }, ai: { ...normalizeAIConfig(config.ai), api_key: '' } }
+  return { ...config, multi_account_enabled: config.multi_account_enabled ?? true, multi_account_window_seconds: config.multi_account_window_seconds || 604800, whitelist: [...config.whitelist], review_rules: { ...defaultReviewRules, ...config.review_rules }, ai: { ...normalizeAIConfig(config.ai), api_key: '' } }
 }
 function normalizeAIConfig(ai: AIConfig): AIConfig {
   return {
@@ -457,6 +478,7 @@ function previewConfigDraft(): RiskConfig {
   return {
     version: 0, enabled: false, auto_execute: false, dry_run: true,
     scan_interval_seconds: 300, window_seconds: 3600, min_requests: 100,
+    multi_account_enabled: true, multi_account_window_seconds: 604800,
     max_requests_per_minute: 600, concurrent_token_ips: 3, min_burst_ratio: 3,
     login_failures_threshold: 10, whitelist: [],
     review_rules: { ...defaultReviewRules },
@@ -468,6 +490,8 @@ function payloadConfig(config: RiskConfig, whitelist: string): RiskConfig {
   return {
     version: config.version, enabled: config.enabled, auto_execute: config.auto_execute, dry_run: config.dry_run,
     scan_interval_seconds: config.scan_interval_seconds, window_seconds: config.window_seconds,
+    multi_account_enabled: config.multi_account_enabled ?? true,
+    multi_account_window_seconds: config.multi_account_window_seconds || 604800,
     min_requests: config.min_requests, max_requests_per_minute: config.max_requests_per_minute,
     concurrent_token_ips: config.concurrent_token_ips, min_burst_ratio: config.min_burst_ratio,
     login_failures_threshold: config.login_failures_threshold, whitelist: parseIDs(whitelist),
@@ -516,6 +540,20 @@ function FeatureList({ title, icon, rows, exits, source, userId, range }: {
   </section>
 }
 
+function MultiAccountAssessment({ value, onViewUser }: { value: Assessment; onViewUser?: (id: number) => void }) {
+  const result = value.ai?.multi_account
+  const hasEvidence = !!value.multi_account_evidence?.length
+  const range = value.multi_account_window_start && value.multi_account_window_end
+    ? { start: value.multi_account_window_start, end: value.multi_account_window_end } : undefined
+  return <section className="rc-multi-account" aria-label="一人多号复核">
+    <div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-semibold">一人多号复核</h4><MultiAccountBadge result={result} pending={hasEvidence && ['pending', 'queued', 'running'].includes(value.ai?.status)} />{(value.ai_from_cache || value.ai?.status === 'cached') && <Badge variant="secondary">缓存复用</Badge>}</div>
+    {range && <p className="text-xs leading-relaxed text-muted-foreground">关联范围：{time(range.start)} 至 {time(range.end)} · {duration(range.end - range.start)}；调用规则使用本次规则窗口。</p>}
+    <p className="text-sm leading-relaxed">{result?.reason || (hasEvidence ? '已观测到账号关联，尚无有效的 AI 多号结论。共享出口线索仍需结合其他证据复核。' : '当前关联范围没有可用的多号证据；历史缺失不代表账号安全。')}</p>
+    {result && <p className="text-xs leading-relaxed text-muted-foreground">多号判断置信度 {Math.round(result.confidence * 100)}% · {result.verdict === 'suspected' ? '此判断进入人工复核，不单独触发封禁。' : result.verdict === 'insufficient' ? '证据不足会保留关联线索，不能作为安全结论。' : '仅表示本次证据未支持多号判断，后续新证据会重新检测。'}</p>}
+    <RiskRelatedEvidence title="多号关联依据" evidence={value.multi_account_evidence} truncated={value.multi_account_evidence_truncated} onViewUser={onViewUser} range={range} />
+  </section>
+}
+
 function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved, onUnauthorized }: { value: Assessment; onBan?: () => void; showAI?: boolean; onViewUser?: (id: number, username?: string) => void; onReviewSaved?: (value: ManualRiskReview) => void; onUnauthorized?: () => void }) {
   const f = value.features
   return <div className="space-y-6">
@@ -546,7 +584,9 @@ function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved
         ['未见过的浏览器', count(f.new_browser_logins)],
       ]} />
     </div>
-    <RiskRelatedEvidence evidence={value.related_evidence} truncated={value.related_evidence_truncated} onViewUser={onViewUser} range={{ start: value.window_start, end: value.window_end }} />
+    {value.multi_account_evidence !== undefined || value.ai?.multi_account
+      ? <MultiAccountAssessment value={value} onViewUser={onViewUser} />
+      : <RiskRelatedEvidence evidence={value.related_evidence} truncated={value.related_evidence_truncated} onViewUser={onViewUser} range={{ start: value.window_start, end: value.window_end }} />}
     {!!f.model_failures?.length && <section className="space-y-3"><h4 className="text-sm font-semibold">模型调用质量与基线</h4><Table className="min-w-[560px]" containerClassName="scroll-region scroll-region--sm" containerLabel="模型失败率与上一窗口基线"><TableHeader><TableRow>{['模型', '当前调用 / 失败', '当前失败率', '上一窗口调用 / 失败', '上一窗口失败率'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{f.model_failures.map(model => <TableRow key={model.model}><TableCell className="max-w-64 break-all font-medium">{model.model}</TableCell><TableCell>{count(model.calls)} / {count(model.failures)}</TableCell><TableCell>{(model.failure_rate * 100).toFixed(1)}%</TableCell><TableCell>{count(model.previous_calls)} / {count(model.previous_failures)}</TableCell><TableCell>{model.previous_calls ? `${(model.previous_failure_rate * 100).toFixed(1)}%` : '样本不足'}</TableCell></TableRow>)}</TableBody></Table>{value.model_failures_truncated && <p className="text-xs text-amber-600">按失败次数显示前 20 个模型，规则计算覆盖全部模型。</p>}</section>}
     <div className="space-y-3 border-t pt-4">
       <h4 className="flex items-center gap-2 text-sm font-semibold">命中证据 <Badge variant="secondary">{value.findings?.length ?? 0}</Badge></h4>
@@ -1478,17 +1518,21 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
               {aiError && <Notice kind="error">{aiError}</Notice>}
               {aiTest && <div className="rc-model-verified" role="status"><Check className="h-4 w-4 shrink-0" /><span><strong>连接与结构化响应验证通过</strong><small>{aiTest.model || draft.ai.model} · 当前草稿{dirty ? '尚未保存' : '与已保存配置一致'}</small></span></div>}
             </div>
-            <label className="rc-checkbox rounded-lg border bg-muted/20 p-3"><input type="checkbox" checked={draft.ai.enabled} disabled={uiBusy} onChange={event => editConfig({ ...draft, ai: { ...draft.ai, enabled: event.target.checked } })} /><span><strong className="block font-semibold text-foreground">启用 AI 辅助审核</strong><span className="mt-1 block text-xs">对结构化规则证据给出审核意见</span></span></label>
+            <label className="rc-checkbox rounded-lg border bg-muted/20 p-3"><input type="checkbox" checked={draft.ai.enabled} disabled={uiBusy} onChange={event => editConfig({ ...draft, ai: { ...draft.ai, enabled: event.target.checked } })} /><span><strong className="block font-semibold text-foreground">启用 AI 辅助审核</strong><span className="mt-1 block text-xs">复核一人多号关联与结构化规则证据</span></span></label>
             <label className="rc-checkbox rounded-lg border bg-muted/20 p-3"><input type="checkbox" checked={draft.dry_run} disabled={uiBusy} onChange={event => editConfig({ ...draft, dry_run: event.target.checked })} /><span><strong className="block font-semibold text-foreground">试运行模式</strong><span className="mt-1 block text-xs">保留结果和执行计划，跳过账号变更</span></span></label>
             <div className="rc-field"><label htmlFor="risk-ai-schedule">定时扫描</label><Select id="risk-ai-schedule" aria-label="定时扫描" value={draft.enabled ? draft.scan_interval_seconds : 0} disabled={uiBusy} onChange={event => { const seconds = Number(event.target.value); editConfig({ ...draft, enabled: seconds > 0, scan_interval_seconds: seconds || draft.scan_interval_seconds }) }}>{scanSchedules.map(item => <option key={item.seconds} value={item.seconds}>{item.label}</option>)}{!scanSchedules.some(item => item.seconds === draft.scan_interval_seconds) && <option value={draft.scan_interval_seconds}>每 {draft.scan_interval_seconds} 秒（当前）</option>}</Select></div>
           </div>
         </div>
+        <section className="space-y-4 border-t pt-5"><div><h3 className="text-sm font-semibold">一人多号检测</h3><p className="mt-1 text-xs leading-relaxed text-muted-foreground">增量巡检自动纳入关联范围内的矩阵成员，包含共享登录 IP、调用 IP、令牌和已有历史浏览器关联；不要求先命中调用异常规则。AI 复核需启用并配置审核连接。</p></div>
+          <label className="rc-checkbox rounded-lg border bg-muted/10 p-3"><input type="checkbox" checked={draft.multi_account_enabled} disabled={uiBusy} onChange={event => editConfig({ ...draft, multi_account_enabled: event.target.checked })} /><span><strong className="block font-semibold">自动复核多号关联</strong><span className="mt-1 block text-xs">新证据进入 AI，证据未变且未过期时复用缓存；管理员、白名单和本次误报保护继续生效。</span></span></label>
+          <label className="rc-field"><span>多号关联回溯</span><Select aria-label="多号关联回溯" value={draft.multi_account_window_seconds} disabled={uiBusy || !draft.multi_account_enabled} onChange={event => editConfig({ ...draft, multi_account_window_seconds: Number(event.target.value) })}>{[86400, 604800, 2592000].map(seconds => <option key={seconds} value={seconds}>{duration(seconds)}</option>)}{![86400, 604800, 2592000].includes(draft.multi_account_window_seconds) && <option value={draft.multi_account_window_seconds}>{duration(draft.multi_account_window_seconds)}（当前）</option>}</Select></label>
+        </section>
         <section className="space-y-4 border-t pt-5"><h3 className="text-sm font-semibold">AI 执行限制</h3><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{aiExecutionFields.map(field => <label className="rc-field" key={field.key}><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={1} required disabled={uiBusy} value={draft.ai[field.key]} onChange={event => editConfig({ ...draft, ai: { ...draft.ai, [field.key]: Number(event.target.value) } })} /></label>)}</div></section>
         <section className="space-y-4 border-t pt-5"><h3 className="text-sm font-semibold">检测阈值与处置策略</h3><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{ruleFields.map(field => <label className="rc-field" key={field.key}><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={field.step} required disabled={uiBusy} value={draft[field.key] || ''} onChange={event => editConfig({ ...draft, [field.key]: Number(event.target.value) })} /></label>)}</div>
           <label className="rc-checkbox rounded-lg border bg-muted/20 p-3"><input type="checkbox" checked={draft.auto_execute} disabled={uiBusy} onChange={event => editConfig({ ...draft, auto_execute: event.target.checked })} /><span><strong className="block font-semibold text-foreground">允许规则自动封禁</strong><span className="mt-1 block text-xs">完整历史、调用基线和组合规则同时满足时，正式扫描才执行。</span></span></label>
           <label className="rc-field"><span>账号白名单</span><textarea ref={whitelistField} className="rc-textarea" rows={2} disabled={uiBusy} placeholder="填写账号 ID，以逗号或换行分隔" value={whitelistDraft} onChange={event => { setWhitelistDraft(event.target.value); editConfig(draft) }} /></label>
         </section>
-        <section className="space-y-4 border-t pt-5"><div><h3 className="text-sm font-semibold">关联与调用异常复核</h3><p className="mt-1 text-xs leading-relaxed text-muted-foreground">以下规则只进入人工复核。失败率与模型规则比较上一等长窗口，额度规则要求足够调用和额度基线；失败可能来自上游故障。</p></div><div className="grid gap-3 sm:grid-cols-2">{reviewRuleSwitches.map(field => <label key={field.key} className="rc-checkbox rounded-lg border bg-muted/10 p-3"><input type="checkbox" disabled={uiBusy} checked={draft.review_rules[field.key]} onChange={event => editConfig({ ...draft, review_rules: { ...draft.review_rules, [field.key]: event.target.checked } })} /><span>{field.label}</span></label>)}</div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{reviewRuleFields.map(field => <label key={field.key} className="rc-field"><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={field.step} required disabled={uiBusy} value={draft.review_rules[field.key] || ''} onChange={event => editConfig({ ...draft, review_rules: { ...draft.review_rules, [field.key]: Number(event.target.value) } })} /></label>)}</div></section>
+        <section className="space-y-4 border-t pt-5"><div><h3 className="text-sm font-semibold">关联与调用异常复核</h3><p className="mt-1 text-xs leading-relaxed text-muted-foreground">以下规则只进入人工复核。多账号关联规则对浏览器、令牌直接关系评分；一人多号自动检测独立覆盖共享 IP 线索。失败率与模型规则比较上一等长窗口，额度规则要求足够调用和额度基线；失败可能来自上游故障。</p></div><div className="grid gap-3 sm:grid-cols-2">{reviewRuleSwitches.map(field => <label key={field.key} className="rc-checkbox rounded-lg border bg-muted/10 p-3"><input type="checkbox" disabled={uiBusy} checked={draft.review_rules[field.key]} onChange={event => editConfig({ ...draft, review_rules: { ...draft.review_rules, [field.key]: event.target.checked } })} /><span>{field.label}</span></label>)}</div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{reviewRuleFields.map(field => <label key={field.key} className="rc-field"><span>{field.label}</span><Input type="number" min={field.min} max={field.max} step={field.step} required disabled={uiBusy} value={draft.review_rules[field.key] || ''} onChange={event => editConfig({ ...draft, review_rules: { ...draft.review_rules, [field.key]: Number(event.target.value) } })} /></label>)}</div></section>
         {draft.auto_execute && !draft.dry_run && <Notice kind="warning">当前草稿允许规则自动改变普通账号状态，首次开启时需确认。</Notice>}
         <div className="rc-ai-config-actions flex flex-wrap items-center justify-between gap-3 border-t pt-4"><p className="text-xs text-muted-foreground">当前版本 v{config?.version ?? draft.version} · 配置在保存后应用。</p><div className="flex gap-2"><Button variant="outline" type="button" disabled={uiBusy} onClick={() => { aiOperation.current?.abort(); aiOperation.current = null; aiOperationKind.current = ''; setAIBusy(''); setAITest(null); setAIError(''); if (config) { setDraft(cloneConfig(config)); setWhitelistDraft(config.whitelist.join(', ')); setDirty(false); dirtyRef.current = false }; setConfigExpanded(false) }}>取消修改</Button><Button type="submit" disabled={uiBusy || !!aiBusy || !dirty}>{busy === 'save-config' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}保存配置</Button></div></div>
       </CardContent>}
@@ -1523,13 +1567,14 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     const item = record as Assessment
     return <TableRow key={item.id || `${item.user_id}:${item.created_at}`}>
       <TableCell>{userLink(item.user_id, item.username)}<small className="mt-1 block text-xs text-muted-foreground">{time(item.created_at)}</small></TableCell>
+      <TableCell className="min-w-[210px] max-w-[320px]"><div className="flex flex-wrap gap-1.5"><MultiAccountBadge result={item.ai?.multi_account} pending={!!item.multi_account_evidence?.length && ['pending', 'queued', 'running'].includes(item.ai?.status)} />{item.ai_from_cache || item.ai?.status === 'cached' ? <Badge variant="secondary">缓存复用</Badge> : !item.ai?.multi_account && <Badge variant="secondary">{aiLabels[item.ai?.status] ?? item.ai?.status ?? '未调用'}</Badge>}</div>{item.ai?.multi_account?.reason && <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={item.ai.multi_account.reason}>{item.ai.multi_account.reason}</p>}</TableCell>
       <TableCell><div className="flex flex-wrap gap-1.5"><RiskBadge assessment={item} />{item.review && <Badge variant="secondary">{reviewLabels[item.review.status]}</Badge>}{item.findings.slice(0, 2).map(finding => <Badge key={finding.id} variant="outline" className="max-w-[220px] truncate text-[11px]">{findingLabels[finding.id] ?? finding.id}</Badge>)}</div></TableCell>
       <TableCell className="text-right font-mono">{item.score}<span className="text-xs text-muted-foreground"> / 100</span></TableCell>
       <TableCell className="text-right font-mono">{count(item.features.calls)}</TableCell>
       <TableCell className="text-right font-mono">{count(item.features.login_failures)}</TableCell>
       <TableCell className="text-right font-mono">{count(item.features.call_ips.length)}</TableCell>
       <TableCell><div className="flex items-center justify-center gap-1">
-        <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-primary" title="查看规则证据" aria-label={`查看账号 ${item.user_id} 的规则证据`} onClick={() => setDetail({ kind: 'assessments', record: item })}><Eye className="h-4 w-4" /></Button>
+        <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-primary" title="查看检测证据" aria-label={`查看账号 ${item.user_id} 的检测证据`} onClick={() => setDetail({ kind: 'assessments', record: item })}><Eye className="h-4 w-4" /></Button>
         <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-destructive" title={config?.ai.enabled ? '发起 AI 审核' : '发起规则评估'} aria-label={`评估账号 ${item.user_id}`} disabled={mutationBlocked} onClick={() => void analyze(true, item.user_id)}>{busy === 'assess' && userID === String(item.user_id) ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ShieldAlert className="h-4 w-4" />}</Button>
       </div></TableCell>
     </TableRow>
@@ -1595,16 +1640,17 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     <Tabs value={tab} onValueChange={value => chooseTab(value as Tab)} className="min-w-0 space-y-6">
       <div className="rc-tabs-scroll"><TabsList aria-label="风险控制工作区" className="w-max">{workspaceTabs.map(item => <TabsTrigger key={item.id} value={item.id} className="gap-2"><item.icon className="h-4 w-4" />{item.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value="ranking" className="mt-0"><RiskRealtimeRanking tokenVersion={tokenVersion} onUnauthorized={onUnauthorized} onViewUser={viewUser} onBanUser={id => openAction('ban', undefined, id)} refreshRevision={revision} actionsDisabled={mutationBlocked} /></TabsContent>
-      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} onReviewGroup={selection => openScan('matrix', selection)} /></TabsContent>
+      <TabsContent value="matrix" className="mt-0"><AccountMatrix tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} actionsDisabled={mutationBlocked || !config} multiAccountEnabled={config ? config.multi_account_enabled !== false : undefined} multiAccountWindowSeconds={config?.multi_account_window_seconds || 604800} onReviewGroup={selection => openScan('matrix', selection)} /></TabsContent>
       <TabsContent value="notifications" className="mt-0"><RiskNotificationsPanel tokenVersion={tokenVersion} revision={revision} onUnauthorized={onUnauthorized} /></TabsContent>
       <TabsContent value="ai" className="mt-0 space-y-6">
         <div className="rc-review-metrics" aria-label="AI 审核状态"><ReviewMetric label="服务状态" value={UI_PREVIEW_ONLY || !config ? '未读取' : config.enabled ? '定时运行中' : '定时已关闭'} icon={ShieldCheck} tone="neutral" /><ReviewMetric label="运行模式" value={reviewMode} icon={Activity} tone="green" /><ReviewMetric label="AI 模型" value={UI_PREVIEW_ONLY || !config ? '—' : config.ai.enabled ? config.ai.model || '未填写' : '未启用'} icon={Settings2} tone="blue" /><ReviewMetric label="可疑用户" value={candidateLoading ? '读取中' : candidateError ? '不可用' : count(candidates?.total)} icon={ShieldAlert} tone="red" /></div>
         <form onSubmit={submitConfig}>{renderAIConfigPanel()}</form>
         <div className="rc-ai-status rounded-lg border border-blue-100 bg-blue-50/80 p-4 dark:border-blue-900 dark:bg-blue-950/20"><div className="flex min-w-0 items-start gap-3"><div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300"><ShieldCheck className="h-4 w-4" /></div><div className="min-w-0 text-sm"><div className="flex flex-wrap items-center gap-2 font-semibold">当前状态<Badge variant={config?.dry_run ? 'warning' : 'outline'}>{reviewMode}</Badge><Badge variant="outline">{config?.ai.enabled ? 'AI 辅助审核' : '规则审核'}</Badge></div><p className="mt-1 text-xs leading-relaxed text-muted-foreground">上次扫描：{time(latestJob?.created_at)} · {config?.enabled ? `每 ${config.scan_interval_seconds} 秒自动执行${nextScanAt ? ` · 上次计划对应下次时间 ${time(nextScanAt)}` : ''}` : '定时扫描已关闭，可手动扫描'}</p></div></div><div className="rc-ai-status-actions flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" type="button" title="编辑账号白名单" onClick={() => { setConfigExpanded(true); setFocusWhitelist(true) }}><ShieldCheck className="mr-2 h-4 w-4" />白名单（{config ? config.whitelist.length : '—'}）</Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="刷新可疑用户列表" aria-label="刷新可疑用户列表" disabled={mutationBlocked || candidateLoading} onClick={() => setRevision(value => value + 1)}><RefreshCw className={`h-4 w-4 ${candidateLoading ? 'animate-spin' : ''}`} /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="全范围规则检查" aria-label="全范围规则检查" disabled={mutationBlocked || !config} onClick={() => openScan('rules')}><FileSearch className="h-4 w-4" /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="指定账号深度复核" aria-label="指定账号深度复核" disabled={mutationBlocked || !config} onClick={() => openScan('deep')}><ShieldAlert className="h-4 w-4" /></Button><Button size="sm" type="button" disabled={uiBusy || !UI_PREVIEW_ONLY && !config} onClick={() => openScan()}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}增量巡检</Button></div></div>
-        <Card className="min-w-0 overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">可疑用户列表</CardTitle><p className="text-xs leading-relaxed text-muted-foreground">最近 7 天、当前规则版本的最新中高风险结果，剔除管理员、白名单、当前已封禁账号及已标为误报的本次评估；后续新证据仍会重新检测。</p></CardHeader><CardContent className="p-0">
+        <div className="rc-multi-account-summary" aria-label="一人多号检测状态"><strong>一人多号检测 <Badge variant={config?.multi_account_enabled === false ? 'secondary' : 'outline'}>{!config ? '未读取' : config.multi_account_enabled === false ? '已关闭' : '自动纳入巡检'}</Badge></strong><span>关联回溯 {config ? duration(config.multi_account_window_seconds || 604800) : '—'}</span><span>规则窗口 {config ? duration(config.window_seconds) : '—'}</span><p>{config?.multi_account_enabled === false ? '当前策略未自动复核矩阵关联。' : '共享 IP 关联会进入多号复核范围；证据未变时复用有效结果。'}{config && !config.ai.enabled ? ' AI 未启用，当前不会调用模型。' : ''}</p></div>
+        <Card className="min-w-0 overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">可疑用户列表</CardTitle><p className="text-xs leading-relaxed text-muted-foreground">最近 7 天、当前规则版本的最新评估：包含 AI 疑似一人多号及规则中高风险账号，多号判断不要求规则高分。矩阵中的待扫、证据不足或未支持多号判断单独保留；管理员、白名单、已封禁及本次误报保护继续生效。</p></CardHeader><CardContent className="p-0">
           {candidateError && <div className="p-4"><Notice kind="error">{candidateError}</Notice></div>}
           {candidates?.truncated && <div className="p-4"><Notice kind="warning">候选历史达到读取上限，当前名单不是全部历史结果。</Notice></div>}
-          {candidates?.items.length ? <Table className="min-w-[1000px]" containerClassName="scroll-region scroll-region--lg" containerLabel="可疑用户列表"><TableHeader><TableRow>{['用户', '规则证据与风险', '规则评分', '调用次数', '登录失败', '调用出口', '操作'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{candidates.items.map(renderAIReviewRow)}</TableBody></Table>
+          {candidates?.items.length ? <Table className="min-w-[1160px]" containerClassName="scroll-region scroll-region--lg" containerLabel="可疑用户列表"><TableHeader><TableRow>{['用户', '一人多号 AI 结论', '规则证据与风险', '规则评分', '调用次数', '登录失败', '调用出口', '操作'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{candidates.items.map(renderAIReviewRow)}</TableBody></Table>
             : candidateLoading ? <div className="flex min-h-56 items-center justify-center gap-2 text-muted-foreground"><LoaderCircle className="h-5 w-5 animate-spin" />正在读取可疑用户...</div>
               : <ReviewEmpty icon={ShieldCheck} title={UI_PREVIEW_ONLY ? '数据获取已暂停' : candidateError ? '可疑用户暂不可用' : '当前没有待复核的可疑用户'} description={candidateError ? '这不是无风险结论，请恢复读取后刷新。' : '仅反映最近可用审查记录，未扫描或缺少事件不会被认定安全。'} />}
           <div className="rc-pagination border-t px-4 py-4"><span className="text-sm text-muted-foreground">共 {count(candidates?.total)} 位用户</span><div className="flex items-center gap-2"><Button variant="outline" size="sm" type="button" disabled={mutationBlocked || candidateLoading || candidatePage <= 1} onClick={() => setCandidatePage(value => value - 1)}>上一页</Button><span className="text-sm">{candidatePage} / {Math.max(1, Math.ceil((candidates?.total ?? 0) / PAGE_SIZE))}</span><Button variant="outline" size="sm" type="button" disabled={mutationBlocked || candidateLoading || !candidates?.has_more} onClick={() => setCandidatePage(value => value + 1)}>下一页</Button></div></div>
@@ -1674,15 +1720,15 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       <div className="space-y-5 text-sm leading-relaxed">
         <section className="space-y-2"><h3 className="font-semibold">1. 分开采集调用与登录证据</h3><p className="text-muted-foreground">调用日志用于分析请求频率、同令牌出口与调用基线；登录来自 NewAPI 原生成功审计。调用 IP 是应用或代理出口，不当作用户登录位置。代理、VPN、多个 IP 或共享 IP 不单独触发封禁。</p></section>
         <section className="space-y-3"><h3 className="font-semibold">2. 组合规则筛选可疑账号</h3><dl className="rc-detail-grid rounded-lg border bg-muted/20 p-4"><div><dt>分析窗口</dt><dd>{config ? `${count(config.window_seconds)} 秒` : '未读取'}</dd></div><div><dt>窗口最小调用样本</dt><dd>{count(config?.min_requests)}</dd></div><div><dt>单分钟调用阈值</dt><dd>{count(config?.max_requests_per_minute)} RPM</dd></div><div><dt>同分钟同令牌出口阈值</dt><dd>{count(config?.concurrent_token_ips)}</dd></div><div><dt>相较上一窗口调用增幅</dt><dd>{config ? `${config.min_burst_ratio} 倍` : '未读取'}</dd></div><div><dt>登录失败复核阈值</dt><dd>{count(config?.login_failures_threshold)}</dd></div></dl><p className="text-muted-foreground">高频与同令牌多出口必须在同一分钟同时出现，再结合足够样本及相较上一等长窗口的增幅判断。登录连续失败、新浏览器组合以及未认证用户名尝试用于人工复核；未认证尝试不等于账号本人行为。</p></section>
-        <section className="space-y-2"><h3 className="font-semibold">3. AI 审核与规则结果独立保留</h3><p className="text-muted-foreground">模型只接收结构化指标、命中规则和证据说明，并返回风险意见。AI 不直接授权封禁；读取分析不调用模型，发起审核或扫描才按保存配置调用。启用 AI 时，调用失败、响应格式无效或返回未知意见会暂停该次自动处置。</p></section>
-        <section className="space-y-2"><h3 className="font-semibold">关联账号与异常调用的复核链路</h3><p className="text-muted-foreground">已有历史中成功登录确认账号的 BrowserID，以及调用日志确认的共享令牌进入关联证据；原生 User-Agent 不生成设备标识，共享 IP、代理和邀请人不独立认定多账号。失败率和模型集中失败比较前一等长窗口，调用及额度样本不足时明确标为基线不足。所有新规则仅进入人工复核，不新增自动封禁资格。复核结论、理由和对应评估写入管理数据库与审计日志；误报只排除已复核的本次评估。</p></section>
+        <section className="space-y-2"><h3 className="font-semibold">3. AI 审核与规则结果独立保留</h3><p className="text-muted-foreground">模型接收结构化指标、命中规则和账号关系，独立返回一人多号结论：疑似、证据不足或本次未支持。疑似多号即使规则低分也进入可疑用户；共享 IP 本身不证明同一人。AI 不直接授权封禁；读取分析不调用模型，发起审核或扫描才按保存配置调用。启用 AI 时，调用失败、响应格式无效或返回未知意见会暂停该次自动处置。</p></section>
+        <section className="space-y-2"><h3 className="font-semibold">关联账号与异常调用的复核链路</h3><p className="text-muted-foreground">一人多号检测默认回溯 {duration(config?.multi_account_window_seconds || 604800)}，增量巡检自动纳入共享登录 IP、调用 IP、令牌和已有历史 BrowserID 关联成员，不依赖当前规则窗口中的高频调用。账号矩阵显示待扫、已复核、证据不足与缓存状态；新关系或新证据触发重审。User-Agent 不生成设备标识，共享 IP、代理和邀请人不独立认定多账号。失败率和模型集中失败仍比较前一等长规则窗口。多号结论只进入人工复核，不新增自动封禁资格；误报只排除已复核的本次评估。</p></section>
         <section className="space-y-2"><h3 className="font-semibold">4. 正式处置需满足全部保护条件</h3><p className="text-muted-foreground">正式扫描、允许自动处置、完整调用历史、充足历史基线及组合规则同时成立，且账号不在白名单、不是管理员，才允许规则改变账号状态。执行前核对当前策略与证据版本，执行后读取上游状态验证；冲突和不确定结果保留核对记录，不盲目重试。</p></section>
         <section className="space-y-2"><h3 className="font-semibold">5. 各类记录的区别</h3><p className="text-muted-foreground">可疑用户是最新待复核名单；账号评估是一名账号在某个窗口的检测结论；扫描批次是一组账号的后台任务；封禁列表是当前账号状态；处置历史和审计日志用于追溯实际操作。</p></section>
       </div>
     </AdminDialog>}
 
     {scanOpen && <AdminDialog title="执行扫描" onClose={() => { if (!uiBusy) setScanOpen(false) }}>
-        <p className="mb-5 text-sm leading-relaxed text-muted-foreground">{scanMode === 'rules' ? '检查窗口内全部入选账号，仅保存规则评估，不调用 AI 或改变账号状态。' : scanMode === 'matrix' ? '仅复核当前关联组的明确成员，沿用矩阵固定窗口；共享出口不是同一人结论。' : scanMode === 'deep' ? '复核指定账号的新旧证据，管理员、白名单与人工误报保护保持生效。' : '全部入选账号先完成规则检查，仅有意义的新证据进入 AI 复核。'}</p>
+        <p className="mb-5 text-sm leading-relaxed text-muted-foreground">{scanMode === 'rules' ? '检查窗口内全部入选账号，仅保存规则评估，不调用 AI 或改变账号状态。' : scanMode === 'matrix' ? '仅复核当前关联组的明确成员，沿用矩阵固定窗口；共享出口不是同一人结论。' : scanMode === 'deep' ? '复核指定账号的新旧证据，管理员、白名单与人工误报保护保持生效。' : config?.multi_account_enabled === false ? '全部入选账号先完成规则检查，按当前策略筛选 AI 复核。' : '自动检查规则窗口内的活跃账号及多号关联回溯范围内的矩阵成员，共享 IP 线索也纳入；规则低分不阻止多号复核。'}</p>
         <form className="space-y-5" onSubmit={submitScan}>
           {dialogError && <Notice kind="error">{dialogError}</Notice>}
           {UI_PREVIEW_ONLY && <Notice kind="info">数据获取已暂停，执行策略未读取。</Notice>}
@@ -1700,14 +1746,15 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
             </Select>
           </div>
           {scanMode === 'deep' && <label className="rc-field"><span>账号 ID</span><textarea className="rc-textarea" rows={3} maxLength={100000} required placeholder="输入账号 ID，以逗号或换行分隔" value={scanIDs} disabled={uiBusy} onChange={event => setScanIDs(event.target.value)} /></label>}
-          {(scanMode === 'incremental' || scanMode === 'rules') && <p className="text-xs text-muted-foreground">账号范围：分析窗口内有已归属调用或登录事件的全部账号。</p>}
+          {(scanMode === 'incremental' || scanMode === 'rules') && <p className="text-xs text-muted-foreground">账号范围：规则窗口内有已归属调用或登录事件的全部账号{scanMode === 'incremental' && config?.multi_account_enabled !== false ? '，以及多号关联范围内的矩阵成员' : ''}。</p>}
           {scanMode === 'matrix' && matrixReview && <dl className="rc-detail-grid"><div><dt>当前组成员</dt><dd className="font-mono">{matrixReview.user_ids.map(id => `#${id}`).join('、')}</dd></div><div><dt>固定窗口</dt><dd>{time(matrixReview.window_start)} 至 {time(matrixReview.window_end)}</dd></div></dl>}
           <label className="rc-checkbox rounded-lg border bg-muted/30 p-3">
             <input type="checkbox" checked={scanMode === 'rules' || scanDryRun} disabled={uiBusy || scanMode === 'rules'} onChange={event => setScanDryRun(event.target.checked)} />
             <span><strong className="block font-medium text-foreground">试运行模式</strong><span className="mt-1 block text-xs">仅生成评估和处置计划，跳过账号变更</span></span>
           </label>
           <dl className="rc-detail-grid rounded-lg border bg-muted/20 p-3">
-            <div><dt>分析窗口</dt><dd>{scanMode === 'matrix' && matrixReview ? `${matrixReview.window_end - matrixReview.window_start} 秒（固定）` : config ? `${config.window_seconds} 秒` : '—'}</dd></div>
+            <div><dt>{scanMode === 'matrix' ? '矩阵固定窗口' : '规则窗口'}</dt><dd>{scanMode === 'matrix' && matrixReview ? `${duration(matrixReview.window_end - matrixReview.window_start)}（固定）` : config ? duration(config.window_seconds) : '—'}</dd></div>
+            {scanMode !== 'rules' && scanMode !== 'matrix' && <div><dt>多号关联回溯</dt><dd>{!config ? '—' : config.multi_account_enabled === false ? '已关闭' : duration(config.multi_account_window_seconds || 604800)}</dd></div>}
             <div><dt>AI 辅助审核</dt><dd>{scanMode === 'rules' ? '不调用' : config ? config.ai.enabled ? config.ai.model || '已启用' : '未启用' : '—'}</dd></div>
             <div><dt>规则版本</dt><dd>{config ? `v${config.version}` : '—'}</dd></div>
             <div><dt>已保存自动处置</dt><dd>{config ? config.auto_execute && !config.dry_run ? '允许' : '未生效' : '—'}</dd></div>

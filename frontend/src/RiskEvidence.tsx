@@ -40,6 +40,27 @@ export type RelatedRiskEvidence = {
   first_seen: number
   last_seen: number
   description: string
+  events?: number
+}
+
+export type MultiAccountResult = {
+  verdict: 'suspected' | 'insufficient' | 'not_suspected'
+  confidence: number
+  evidence_ids: string[]
+  reason: string
+}
+
+export const multiAccountVerdictLabels: Record<MultiAccountResult['verdict'], string> = {
+  suspected: 'AI 疑似一人多号',
+  insufficient: '多号证据不足',
+  not_suspected: '本次未支持多号判断',
+}
+
+export function MultiAccountBadge({ result, pending = false }: { result?: MultiAccountResult; pending?: boolean }) {
+  return <Badge variant={result?.verdict === 'suspected' ? 'warning' : 'outline'}
+    className="max-w-full whitespace-normal" title={result?.reason}>
+    {result ? multiAccountVerdictLabels[result.verdict] : pending ? '多号关联待 AI 复核' : '暂无多号结论'}
+  </Badge>
 }
 
 export type ManualRiskReview = {
@@ -58,22 +79,42 @@ export const reviewLabels: Record<ManualRiskReview['status'], string> = {
   pending: '待复核', confirmed: '已核实', false_positive: '误报', watching: '待观察',
 }
 
-export function RiskRelatedEvidence({ evidence, truncated, onViewUser, range }: {
+function isIPLiteral(value: string) {
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return value.split('.').every(part => Number(part) <= 255)
+  if (!value.includes(':')) return false
+  try { return new URL(`http://[${value}]/`).hostname.startsWith('[') } catch { return false }
+}
+
+export function RiskRelatedEvidence({ evidence, truncated, onViewUser, range, title = '关联账号证据' }: {
   evidence?: RelatedRiskEvidence[]
   truncated?: boolean
   onViewUser?: (id: number) => void
   range?: { start: number; end: number }
+  title?: string
 }) {
-  const { openUser, openToken } = useIPDetails()
+  const { openIP, openUser, openToken } = useIPDetails()
+  const labels: Record<string, string> = {
+    shared_verified_browser_id: '同浏览器成功认证',
+    shared_token: '共享调用令牌',
+    shared_login_ip: '共享登录 IP',
+    shared_call_ip: '共享调用 IP',
+  }
   return <section className="rc-related-evidence space-y-3">
-    <div className="flex items-center gap-2 text-sm font-semibold"><UsersRound className="h-4 w-4 text-primary" />关联账号证据<Badge variant="secondary">{evidence?.length ?? 0}</Badge></div>
-    {evidence?.length ? <div className="grid gap-3">{evidence.map(item => <article key={`${item.type}:${item.key}`} className="rounded-xl border bg-muted/10 p-4">
-      <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{item.type === 'shared_verified_browser_id' ? '同浏览器成功认证' : '共享调用令牌'}</strong><Badge variant="outline">{item.strength === 'high' ? '强关联线索' : '辅助线索'}</Badge><span className="ml-auto text-xs text-muted-foreground">{item.total_users} 个账号</span></div>
+    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold"><UsersRound className="h-4 w-4 text-primary" />{title}<Badge variant="secondary">{evidence?.length ?? 0}</Badge></div>
+    {evidence?.length ? <div className="grid gap-3">{evidence.map(item => <article key={`${item.type}:${item.key}`} className="rounded-lg border bg-muted/10 p-4">
+      <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{labels[item.type] ?? item.type}</strong><Badge variant="outline">{item.strength === 'high' ? '直接关联线索' : '共享出口线索'}</Badge><span className="ml-auto text-xs text-muted-foreground">{item.total_users} 个账号{item.events != null ? ` · ${item.events} 条事件` : ''}</span></div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{item.description}</p>
-      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>{item.source === 'api_call' ? 'API 调用' : '历史成功登录'}</span><span>{new Date(item.first_seen * 1000).toLocaleString('zh-CN')} 至 {new Date(item.last_seen * 1000).toLocaleString('zh-CN')}</span>{item.type === 'shared_token' && /^[1-9][0-9]*$/.test(item.key) && <button className="ip-inline-button font-mono" type="button" onClick={() => openToken(Number(item.key), undefined, 'custom', range)}>令牌 #{item.key}</button>}</p>
-      <div className="mt-3 flex flex-wrap gap-1.5">{item.user_ids.map(id => <UserIdentityButton key={id} userId={id} compact onClick={() => range || !onViewUser ? openUser(id, undefined, 'login', range) : onViewUser(id)} />)}</div>
+      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>{item.source === 'api_call' ? 'API 调用日志' : item.type === 'shared_verified_browser_id' ? '历史成功登录' : '原生成功登录审计'}</span><span>{new Date(item.first_seen * 1000).toLocaleString('zh-CN')} 至 {new Date(item.last_seen * 1000).toLocaleString('zh-CN')}</span>
+        {item.type === 'shared_token' && (/^[1-9][0-9]*$/.test(item.key) && !/^[a-f0-9]{16}$/i.test(item.key) && Number.isSafeInteger(Number(item.key))
+          ? <button className="ip-inline-button font-mono" type="button" onClick={() => openToken(Number(item.key), undefined, 'custom', range)}>令牌 #{item.key}</button>
+          : <span className="max-w-full break-all font-mono">关联令牌 #{item.key}</span>)}
+        {(item.type === 'shared_login_ip' || item.type === 'shared_call_ip') && (isIPLiteral(item.key)
+          ? <button className="ip-inline-button max-w-full break-all font-mono" type="button" onClick={() => openIP({ ip: item.key, source: item.source === 'api_call' ? 'api_call' : 'login', period: 'custom', ...range })}>{item.key}</button>
+          : <span className="max-w-full break-all font-mono">关联出口 #{item.key}</span>)}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-1.5">{item.user_ids.map(id => <UserIdentityButton key={id} userId={id} compact onClick={() => range || !onViewUser ? openUser(id, undefined, item.source === 'api_call' ? 'usage' : 'login', range) : onViewUser(id)} />)}</div>
       {item.truncated && <p className="mt-2 text-xs text-amber-600">显示其中 {item.user_ids.length} 个账号，总人数为完整统计。</p>}
-    </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前窗口未观测到历史同浏览器认证或共享令牌关联；缺少相关历史时不能据此认定安全，原生 User-Agent 不作为设备标识。</p>}
+    </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前范围未观测到共享登录 IP、调用 IP、令牌或历史浏览器关联；历史缺失不代表安全，User-Agent 不作为设备标识。</p>}
     {truncated && <Notice kind="warning">关联组达到展示上限，规则计算使用全部关联组。</Notice>}
   </section>
 }

@@ -21,18 +21,21 @@ const (
 )
 
 type riskCandidateRecord struct {
-	UserID            int64  `json:"user_id"`
-	WindowEnd         int64  `json:"window_end"`
-	WindowStart       int64  `json:"window_start"`
-	CreatedAt         int64  `json:"created_at"`
-	RuleVersion       int64  `json:"rule_version"`
-	Score             int    `json:"score"`
-	Level             string `json:"level"`
-	Whitelisted       bool   `json:"whitelisted"`
-	DetectionRevision int    `json:"detection_revision"`
-	savedAt           int64
-	key               string
-	payload           json.RawMessage
+	UserID                int64        `json:"user_id"`
+	WindowEnd             int64        `json:"window_end"`
+	WindowStart           int64        `json:"window_start"`
+	CreatedAt             int64        `json:"created_at"`
+	RuleVersion           int64        `json:"rule_version"`
+	Score                 int          `json:"score"`
+	Level                 string       `json:"level"`
+	Whitelisted           bool         `json:"whitelisted"`
+	DetectionRevision     int          `json:"detection_revision"`
+	AI                    riskAIResult `json:"ai"`
+	multiAccountSuspected bool
+	savedAt               int64
+	key                   string
+	payload               json.RawMessage
+	assessmentPayload     json.RawMessage
 }
 
 func (r riskCandidateRecord) newerThan(other riskCandidateRecord) bool {
@@ -83,11 +86,19 @@ func (store *riskControlStore) recentRiskCandidateRecords(ctx context.Context, s
 			return true, nil
 		}
 		current.savedAt, current.key = savedAt, key
+		current.assessmentPayload = payload
+		if current.AI.MultiAccount != nil && current.AI.MultiAccount.Verdict == "suspected" {
+			var assessment riskAssessment
+			if err := json.Unmarshal(payload, &assessment); err != nil {
+				return false, errors.New("invalid saved multi-account assessment")
+			}
+			current.multiAccountSuspected = riskAssessmentMultiAccountSuspected(assessment)
+		}
 		if previous, found := latest[current.UserID]; !found || current.newerThan(previous) {
 			// A later low-risk assessment supersedes older findings too.
 			if !current.Whitelisted && current.RuleVersion == config.Version &&
 				current.DetectionRevision == riskDetectionRevision &&
-				(current.Level == "medium" || current.Level == "high") {
+				(current.Level == "medium" || current.Level == "high" || current.multiAccountSuspected) {
 				current.payload = payload
 			}
 			latest[current.UserID] = current
@@ -260,6 +271,8 @@ func (s *dashboardService) riskCandidatesHTTP(c *gin.Context) {
 	sort.Slice(candidates, func(i, j int) bool {
 		left, right := candidates[i], candidates[j]
 		switch {
+		case left.multiAccountSuspected != right.multiAccountSuspected:
+			return left.multiAccountSuspected
 		case left.Score != right.Score:
 			return left.Score > right.Score
 		case left.WindowEnd != right.WindowEnd:

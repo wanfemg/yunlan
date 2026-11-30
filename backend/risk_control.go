@@ -65,25 +65,28 @@ type riskAIConfig struct {
 }
 
 type riskConfig struct {
-	Version                int64           `json:"version"`
-	Enabled                bool            `json:"enabled"`
-	AutoExecute            bool            `json:"auto_execute"`
-	DryRun                 bool            `json:"dry_run"`
-	ScanIntervalSeconds    int             `json:"scan_interval_seconds"`
-	WindowSeconds          int64           `json:"window_seconds"`
-	MinRequests            int             `json:"min_requests"`
-	MaxRequestsPerMinute   int             `json:"max_requests_per_minute"`
-	ConcurrentTokenIPs     int             `json:"concurrent_token_ips"`
-	MinBurstRatio          float64         `json:"min_burst_ratio"`
-	LoginFailuresThreshold int             `json:"login_failures_threshold"`
-	ReviewRules            riskReviewRules `json:"review_rules"`
-	Whitelist              []int64         `json:"whitelist"`
-	AI                     riskAIConfig    `json:"ai"`
+	Version                   int64           `json:"version"`
+	Enabled                   bool            `json:"enabled"`
+	AutoExecute               bool            `json:"auto_execute"`
+	DryRun                    bool            `json:"dry_run"`
+	ScanIntervalSeconds       int             `json:"scan_interval_seconds"`
+	WindowSeconds             int64           `json:"window_seconds"`
+	MultiAccountEnabled       bool            `json:"multi_account_enabled"`
+	MultiAccountWindowSeconds int64           `json:"multi_account_window_seconds"`
+	MinRequests               int             `json:"min_requests"`
+	MaxRequestsPerMinute      int             `json:"max_requests_per_minute"`
+	ConcurrentTokenIPs        int             `json:"concurrent_token_ips"`
+	MinBurstRatio             float64         `json:"min_burst_ratio"`
+	LoginFailuresThreshold    int             `json:"login_failures_threshold"`
+	ReviewRules               riskReviewRules `json:"review_rules"`
+	Whitelist                 []int64         `json:"whitelist"`
+	AI                        riskAIConfig    `json:"ai"`
 }
 
 func defaultRiskConfig() riskConfig {
 	return riskConfig{
 		Version: 1, DryRun: true, ScanIntervalSeconds: 300, WindowSeconds: 3600,
+		MultiAccountEnabled: true, MultiAccountWindowSeconds: riskAccountMatrixDefaultWindow,
 		MinRequests: 100, MaxRequestsPerMinute: 600, ConcurrentTokenIPs: 3, MinBurstRatio: 3,
 		LoginFailuresThreshold: 10, Whitelist: []int64{}, ReviewRules: defaultRiskReviewRules(),
 		AI: riskAIConfig{TimeoutSeconds: 20, Concurrency: 3, RequestsPerMinute: 60,
@@ -121,6 +124,7 @@ func validateRiskConfig(config riskConfig) error {
 	}
 	if config.ScanIntervalSeconds < 30 || config.ScanIntervalSeconds > 86400 ||
 		config.WindowSeconds < 60 || config.WindowSeconds > 30*86400 ||
+		config.MultiAccountWindowSeconds < 60 || config.MultiAccountWindowSeconds > 90*86400 ||
 		config.MinRequests < 2 || config.MinRequests > 10000000 ||
 		config.MaxRequestsPerMinute < 2 || config.MaxRequestsPerMinute > 10000000 ||
 		config.ConcurrentTokenIPs < 2 || config.ConcurrentTokenIPs > 10000 ||
@@ -943,45 +947,61 @@ type riskFinding struct {
 }
 
 type riskAIResult struct {
-	Status         string   `json:"status"`
-	RiskLevel      string   `json:"risk_level,omitempty"`
-	Confidence     float64  `json:"confidence,omitempty"`
-	EvidenceIDs    []string `json:"evidence_ids,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
-	Recommendation string   `json:"recommendation,omitempty"`
+	Status         string                    `json:"status"`
+	RiskLevel      string                    `json:"risk_level,omitempty"`
+	Confidence     float64                   `json:"confidence,omitempty"`
+	EvidenceIDs    []string                  `json:"evidence_ids,omitempty"`
+	Reason         string                    `json:"reason,omitempty"`
+	Recommendation string                    `json:"recommendation,omitempty"`
+	MultiAccount   *riskAIMultiAccountResult `json:"multi_account,omitempty"`
+}
+
+type riskAIMultiAccountResult struct {
+	Verdict     string   `json:"verdict"`
+	Confidence  float64  `json:"confidence"`
+	EvidenceIDs []string `json:"evidence_ids"`
+	Reason      string   `json:"reason"`
 }
 
 type riskAssessment struct {
-	ID                       string                     `json:"id"`
-	UserID                   int64                      `json:"user_id"`
-	WindowStart              int64                      `json:"window_start"`
-	WindowEnd                int64                      `json:"window_end"`
-	CreatedAt                int64                      `json:"created_at"`
-	RuleVersion              int64                      `json:"rule_version"`
-	DetectionRevision        int                        `json:"detection_revision"`
-	Features                 riskFeatures               `json:"features"`
-	Findings                 []riskFinding              `json:"findings"`
-	Score                    int                        `json:"score"`
-	Level                    string                     `json:"level"`
-	ProposedAction           string                     `json:"proposed_action"`
-	AutoEligible             bool                       `json:"auto_eligible"`
-	Whitelisted              bool                       `json:"whitelisted"`
-	DryRun                   bool                       `json:"dry_run"`
-	AI                       riskAIResult               `json:"ai"`
-	ActionID                 string                     `json:"action_id,omitempty"`
-	ActionError              string                     `json:"action_error,omitempty"`
-	DataNotes                []string                   `json:"data_notes"`
-	HistoryComplete          bool                       `json:"history_complete"`
-	HistoryCoverageStart     int64                      `json:"history_coverage_start"`
-	RelatedEvidence          []riskRelatedEvidence      `json:"related_evidence"`
-	RelatedEvidenceTruncated bool                       `json:"related_evidence_truncated"`
-	ModelFailuresTruncated   bool                       `json:"model_failures_truncated"`
-	Review                   *riskReviewRecord          `json:"review,omitempty"`
-	LatestReview             *riskReviewRecord          `json:"latest_review,omitempty"`
-	SyncState                string                     `json:"sync_state,omitempty"`
-	EvidenceFingerprint      string                     `json:"evidence_fingerprint,omitempty"`
-	RulesFingerprint         string                     `json:"rules_fingerprint,omitempty"`
-	GlobalFailures           []riskGlobalFailureContext `json:"global_failures"`
+	ID                            string                     `json:"id"`
+	UserID                        int64                      `json:"user_id"`
+	WindowStart                   int64                      `json:"window_start"`
+	WindowEnd                     int64                      `json:"window_end"`
+	CreatedAt                     int64                      `json:"created_at"`
+	RuleVersion                   int64                      `json:"rule_version"`
+	DetectionRevision             int                        `json:"detection_revision"`
+	Features                      riskFeatures               `json:"features"`
+	Findings                      []riskFinding              `json:"findings"`
+	Score                         int                        `json:"score"`
+	Level                         string                     `json:"level"`
+	ProposedAction                string                     `json:"proposed_action"`
+	AutoEligible                  bool                       `json:"auto_eligible"`
+	Whitelisted                   bool                       `json:"whitelisted"`
+	DryRun                        bool                       `json:"dry_run"`
+	AI                            riskAIResult               `json:"ai"`
+	ActionID                      string                     `json:"action_id,omitempty"`
+	ActionError                   string                     `json:"action_error,omitempty"`
+	DataNotes                     []string                   `json:"data_notes"`
+	HistoryComplete               bool                       `json:"history_complete"`
+	HistoryCoverageStart          int64                      `json:"history_coverage_start"`
+	RelatedEvidence               []riskRelatedEvidence      `json:"related_evidence"`
+	RelatedEvidenceTruncated      bool                       `json:"related_evidence_truncated"`
+	MultiAccountWindowStart       int64                      `json:"multi_account_window_start"`
+	MultiAccountWindowEnd         int64                      `json:"multi_account_window_end"`
+	MultiAccountWindowSeconds     int64                      `json:"multi_account_window_seconds"`
+	MultiAccountHistoryComplete   bool                       `json:"multi_account_history_complete"`
+	MultiAccountEvidence          []riskRelatedEvidence      `json:"multi_account_evidence"`
+	MultiAccountEvidenceTruncated bool                       `json:"multi_account_evidence_truncated"`
+	MultiAccountFingerprint       string                     `json:"multi_account_fingerprint,omitempty"`
+	AIFromCache                   bool                       `json:"ai_from_cache,omitempty"`
+	ModelFailuresTruncated        bool                       `json:"model_failures_truncated"`
+	Review                        *riskReviewRecord          `json:"review,omitempty"`
+	LatestReview                  *riskReviewRecord          `json:"latest_review,omitempty"`
+	SyncState                     string                     `json:"sync_state,omitempty"`
+	EvidenceFingerprint           string                     `json:"evidence_fingerprint,omitempty"`
+	RulesFingerprint              string                     `json:"rules_fingerprint,omitempty"`
+	GlobalFailures                []riskGlobalFailureContext `json:"global_failures"`
 }
 
 func riskSetValues(values map[string]struct{}) []string {
@@ -1006,7 +1026,7 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 
 // Bump when changing scoring semantics. Old assessments stay visible, but may
 // not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 4
+const riskDetectionRevision = 5
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{
@@ -1276,7 +1296,12 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	}
 	snapshot, ok := ctx.Value(riskSnapshotKey{}).(*riskEventSnapshot)
 	if !ok {
-		events, err := s.riskEvents(ctx, end-30*86400-2*config.WindowSeconds, end)
+		readStart := end - 30*86400 - 2*config.WindowSeconds
+		if config.MultiAccountEnabled {
+			multiStart, _ := s.riskMultiAccountWindow(config, end)
+			readStart = min(readStart, multiStart)
+		}
+		events, err := s.riskEvents(ctx, readStart, end)
 		if err != nil {
 			return riskAssessment{}, err
 		}
@@ -1307,6 +1332,7 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 		err := s.executeRiskAIReviews(ctx, config, []riskAIReviewItem{item}, func(update riskAIReviewProgress) error {
 			if result, found := update.Results[userID]; found {
 				riskScanApplyAI(&assessment, &progress, result)
+				assessment.AIFromCache = update.State == "cached"
 			}
 			return nil
 		})
@@ -1327,42 +1353,45 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 }
 
 type riskScanJob struct {
-	ID                string     `json:"id"`
-	State             string     `json:"state"`
-	Config            riskConfig `json:"config"`
-	UserIDs           []int64    `json:"user_ids"`
-	Cursor            int        `json:"cursor"`
-	Scanned           int        `json:"scanned"`
-	Assessed          int        `json:"assessed"`
-	Banned            int        `json:"banned"`
-	Errors            []string   `json:"errors"`
-	CreatedAt         int64      `json:"created_at"`
-	UpdatedAt         int64      `json:"updated_at"`
-	WindowEnd         int64      `json:"window_end"`
-	WindowStart       int64      `json:"window_start"`
-	ReadFloor         int64      `json:"read_floor"`
-	Mode              string     `json:"mode"`
-	Phase             string     `json:"phase"`
-	RulesChecked      int        `json:"rules_checked"`
-	RuleHits          int        `json:"rule_hits"`
-	AIQueued          int        `json:"ai_queued"`
-	AIRunning         int        `json:"ai_running"`
-	AICompleted       int        `json:"ai_completed"`
-	AIFailed          int        `json:"ai_failed"`
-	AICached          int        `json:"ai_cached"`
-	AISkipped         int        `json:"ai_skipped"`
-	AIRequests        int        `json:"ai_requests"`
-	AIAccounts        int        `json:"ai_accounts"`
-	AccountsExcluded  int        `json:"accounts_excluded"`
-	ExplicitSelection bool       `json:"explicit_selection,omitempty"`
-	InputTokens       *int64     `json:"input_tokens"`
-	OutputTokens      *int64     `json:"output_tokens"`
-	UsageUnknown      bool       `json:"usage_unknown,omitempty"`
-	AIReviewMillis    int64      `json:"ai_review_ms,omitempty"`
-	AIReviewsMeasured int        `json:"ai_reviews_measured,omitempty"`
-	ElapsedMillis     int64      `json:"elapsed_ms"`
-	RunStartedMillis  int64      `json:"run_started_ms,omitempty"`
-	ItemIDs           []string   `json:"item_ids,omitempty"`
+	ID                         string     `json:"id"`
+	State                      string     `json:"state"`
+	Config                     riskConfig `json:"config"`
+	UserIDs                    []int64    `json:"user_ids"`
+	Cursor                     int        `json:"cursor"`
+	Scanned                    int        `json:"scanned"`
+	Assessed                   int        `json:"assessed"`
+	Banned                     int        `json:"banned"`
+	Errors                     []string   `json:"errors"`
+	CreatedAt                  int64      `json:"created_at"`
+	UpdatedAt                  int64      `json:"updated_at"`
+	WindowEnd                  int64      `json:"window_end"`
+	WindowStart                int64      `json:"window_start"`
+	ReadFloor                  int64      `json:"read_floor"`
+	Mode                       string     `json:"mode"`
+	Phase                      string     `json:"phase"`
+	RulesChecked               int        `json:"rules_checked"`
+	RuleHits                   int        `json:"rule_hits"`
+	AIQueued                   int        `json:"ai_queued"`
+	AIRunning                  int        `json:"ai_running"`
+	AICompleted                int        `json:"ai_completed"`
+	AIFailed                   int        `json:"ai_failed"`
+	AICached                   int        `json:"ai_cached"`
+	AISkipped                  int        `json:"ai_skipped"`
+	AIRequests                 int        `json:"ai_requests"`
+	AIAccounts                 int        `json:"ai_accounts"`
+	MultiAccountAccounts       int        `json:"multi_account_accounts"`
+	AIMultiAccountSuspected    int        `json:"ai_multi_account_suspected"`
+	AIMultiAccountInsufficient int        `json:"ai_multi_account_insufficient"`
+	AccountsExcluded           int        `json:"accounts_excluded"`
+	ExplicitSelection          bool       `json:"explicit_selection,omitempty"`
+	InputTokens                *int64     `json:"input_tokens"`
+	OutputTokens               *int64     `json:"output_tokens"`
+	UsageUnknown               bool       `json:"usage_unknown,omitempty"`
+	AIReviewMillis             int64      `json:"ai_review_ms,omitempty"`
+	AIReviewsMeasured          int        `json:"ai_reviews_measured,omitempty"`
+	ElapsedMillis              int64      `json:"elapsed_ms"`
+	RunStartedMillis           int64      `json:"run_started_ms,omitempty"`
+	ItemIDs                    []string   `json:"item_ids,omitempty"`
 }
 
 func publicRiskJob(job riskScanJob) map[string]any {
@@ -1391,8 +1420,11 @@ func publicRiskJob(job riskScanJob) map[string]any {
 		"ai_queued": job.AIQueued, "ai_running": job.AIRunning,
 		"ai_completed": job.AICompleted, "ai_failed": job.AIFailed, "ai_cached": job.AICached,
 		"ai_skipped": job.AISkipped, "ai_requests": job.AIRequests, "ai_accounts": job.AIAccounts,
-		"accounts_excluded": job.AccountsExcluded,
-		"elapsed_ms":        elapsed, "eta_seconds": eta, "input_tokens": inputTokens, "output_tokens": outputTokens,
+		"multi_account_accounts":        job.MultiAccountAccounts,
+		"ai_multi_account_suspected":    job.AIMultiAccountSuspected,
+		"ai_multi_account_insufficient": job.AIMultiAccountInsufficient,
+		"accounts_excluded":             job.AccountsExcluded,
+		"elapsed_ms":                    elapsed, "eta_seconds": eta, "input_tokens": inputTokens, "output_tokens": outputTokens,
 	}
 }
 

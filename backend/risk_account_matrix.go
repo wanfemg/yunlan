@@ -29,17 +29,18 @@ type riskAccountEvidence struct {
 }
 
 type riskAccountMatrixMember struct {
-	User             managedUserRecord `json:"user"`
-	Browsers         []string          `json:"browser_ids,omitempty"`
-	LoginIPs         []string          `json:"login_ips,omitempty"`
-	CallIPs          []string          `json:"call_ips,omitempty"`
-	Tokens           []string          `json:"token_ids,omitempty"`
-	InviterID        int64             `json:"inviter_id,omitempty"`
-	LoginEvents      int               `json:"login_events"`
-	CallEvents       int               `json:"call_events"`
-	FirstSeen        int64             `json:"first_seen"`
-	LastSeen         int64             `json:"last_seen"`
-	DetailsTruncated bool              `json:"details_truncated"`
+	User             managedUserRecord   `json:"user"`
+	Browsers         []string            `json:"browser_ids,omitempty"`
+	LoginIPs         []string            `json:"login_ips,omitempty"`
+	CallIPs          []string            `json:"call_ips,omitempty"`
+	Tokens           []string            `json:"token_ids,omitempty"`
+	InviterID        int64               `json:"inviter_id,omitempty"`
+	LoginEvents      int                 `json:"login_events"`
+	CallEvents       int                 `json:"call_events"`
+	FirstSeen        int64               `json:"first_seen"`
+	LastSeen         int64               `json:"last_seen"`
+	DetailsTruncated bool                `json:"details_truncated"`
+	AIReview         *riskMatrixAIReview `json:"ai_review,omitempty"`
 }
 
 type riskAccountMatrixGroup struct {
@@ -57,6 +58,7 @@ type riskAccountMatrixGroup struct {
 	LastSeen          int64                     `json:"last_seen"`
 	Truncated         bool                      `json:"truncated"`
 	EvidenceTruncated bool                      `json:"evidence_truncated"`
+	AIReview          *riskMatrixAISummary      `json:"ai_review,omitempty"`
 }
 
 type riskAccountMatrixCoverage struct {
@@ -415,6 +417,9 @@ func (s *dashboardService) riskAccountMatrixWithOptions(ctx context.Context, opt
 	}
 	if data.Coverage.BrowserEvents == 0 {
 		data.Warnings = append(data.Warnings, "当前窗口没有历史 BrowserID，已使用原生成功登录 IP 与调用令牌/出口分析。")
+	}
+	if err := s.enrichRiskMatrixAIReviews(ctx, &data, users, events); err != nil {
+		return riskAccountMatrixData{}, err
 	}
 	return filterRiskAccountMatrix(data, options), nil
 }

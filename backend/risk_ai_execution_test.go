@@ -357,10 +357,14 @@ func riskAIExecutionReplyForBody(w http.ResponseWriter, body []byte) {
 		for _, finding := range account.Findings {
 			evidence = append(evidence, finding.ID)
 		}
-		riskAIExecutionEnvelope(w, map[string]any{
+		result := map[string]any{
 			"risk_level": "medium", "confidence": .8, "evidence_ids": evidence,
 			"reason": "review", "recommendation": "review",
-		})
+		}
+		if multi := riskAIExecutionFixtureMultiAccount(account); multi != nil {
+			result["multi_account"] = multi
+		}
+		riskAIExecutionEnvelope(w, result)
 		return
 	}
 	output := make([]any, 0, len(input.Items))
@@ -371,14 +375,31 @@ func riskAIExecutionReplyForBody(w http.ResponseWriter, body []byte) {
 			for _, finding := range account.Findings {
 				evidence = append(evidence, finding.ID)
 			}
-			results = append(results, map[string]any{
+			result := map[string]any{
 				"account_ref": account.AccountRef, "risk_level": "medium", "confidence": .8,
 				"evidence_ids": evidence, "reason": "review", "recommendation": "review",
-			})
+			}
+			if multi := riskAIExecutionFixtureMultiAccount(account); multi != nil {
+				result["multi_account"] = multi
+			}
+			results = append(results, result)
 		}
 		output = append(output, map[string]any{"item_ref": item.ItemRef, "results": results})
 	}
 	riskAIExecutionEnvelope(w, map[string]any{"items": output})
+}
+
+func riskAIExecutionFixtureMultiAccount(account riskAIAccountInput) *riskAIMultiAccountResult {
+	if len(account.MultiAccountEvidence) == 0 {
+		return nil
+	}
+	evidence := make([]string, 0, len(account.MultiAccountEvidence))
+	for _, relation := range account.MultiAccountEvidence {
+		evidence = append(evidence, relation.EvidenceID)
+	}
+	return &riskAIMultiAccountResult{
+		Verdict: "insufficient", Confidence: .6, EvidenceIDs: evidence, Reason: "Manual verification is required.",
+	}
 }
 
 func TestRiskAIExecutionPacksWithinConfiguredInputAndOutputBudgets(t *testing.T) {

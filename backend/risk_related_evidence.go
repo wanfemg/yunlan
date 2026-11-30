@@ -63,6 +63,7 @@ type riskRelatedEvidence struct {
 	Key         string  `json:"key"`
 	UserIDs     []int64 `json:"user_ids"`
 	TotalUsers  int     `json:"total_users"`
+	Events      int     `json:"events"`
 	Truncated   bool    `json:"truncated"`
 	FirstSeen   int64   `json:"first_seen"`
 	LastSeen    int64   `json:"last_seen"`
@@ -74,6 +75,7 @@ type riskRelatedGroup struct {
 	users           map[int64]struct{}
 	memberIDs       []int64
 	fingerprint     string
+	events          int
 	firstSeen, last int64
 }
 
@@ -120,8 +122,10 @@ func riskDirectRelations(event networkEvent) []riskDirectRelation {
 func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIndex {
 	groups := map[string]*riskRelatedGroup{}
 	seen := map[string]bool{}
+	memberEvents := map[int64][]string{}
 	for _, event := range events {
-		if event.UserID <= 0 || event.OccurredAt < start || event.OccurredAt >= end {
+		if event.UserID <= 0 || event.OccurredAt < start || event.OccurredAt >= end ||
+			!validNetworkSource(event.Source) {
 			continue
 		}
 		eventKey := networkEventKey(event)
@@ -129,6 +133,7 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 			continue
 		}
 		seen[eventKey] = true
+		memberEvents[event.UserID] = append(memberEvents[event.UserID], riskEvidenceDigest(event))
 		for _, relation := range riskDirectRelations(event) {
 			identity := relation.kind + ":" + relation.key
 			group := groups[identity]
@@ -139,9 +144,17 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 				groups[identity] = group
 			}
 			group.users[event.UserID] = struct{}{}
+			group.events++
 			group.firstSeen = min(group.firstSeen, event.OccurredAt)
 			group.last = max(group.last, event.OccurredAt)
 		}
+	}
+	// A peer's new activity invalidates its direct groups without rescanning
+	// every peer's full history for each account being assessed.
+	memberDigests := make(map[int64]string, len(memberEvents))
+	for id, values := range memberEvents {
+		sort.Strings(values)
+		memberDigests[id] = riskEvidenceDigest(values)
 	}
 	index := &riskRelatedIndex{byUser: map[int64][]*riskRelatedGroup{}}
 	for _, group := range groups {
@@ -153,10 +166,15 @@ func newRiskRelatedIndex(events []networkEvent, start, end int64) *riskRelatedIn
 			index.byUser[id] = append(index.byUser[id], group)
 		}
 		sort.Slice(group.memberIDs, func(i, j int) bool { return group.memberIDs[i] < group.memberIDs[j] })
+		events := make([]string, 0, len(group.memberIDs))
+		for _, id := range group.memberIDs {
+			events = append(events, memberDigests[id])
+		}
 		group.fingerprint = riskEvidenceDigest(struct {
 			Kind, Key string
 			Members   []int64
-		}{group.kind, group.key, group.memberIDs})
+			Events    []string
+		}{group.kind, group.key, group.memberIDs, events})
 		index.groups = append(index.groups, group)
 	}
 	sort.Slice(index.groups, func(i, j int) bool {
@@ -193,19 +211,16 @@ func (snapshot *riskEventSnapshot) relatedIndex(start, end int64) *riskRelatedIn
 	return snapshot.related[key]
 }
 
-func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, index *riskRelatedIndex) {
+func riskRelatedEvidenceForUser(index *riskRelatedIndex, userID int64) ([]riskRelatedEvidence, bool) {
 	const groupLimit, memberLimit = 10, 20
-	assessment.RelatedEvidence = []riskRelatedEvidence{}
-	groups := index.byUser[assessment.UserID]
-	hits := map[string]bool{}
+	evidence := []riskRelatedEvidence{}
+	if index == nil {
+		return evidence, false
+	}
+	groups := index.byUser[userID]
 	for position, group := range groups {
-		// Inspect every group before bounding its presentation so larger or later
-		// evidence cannot disappear from the deterministic rule result.
-		if config.ReviewRules.RelatedAccountsEnabled && len(group.users) >= config.ReviewRules.RelatedAccountMinUsers {
-			hits[group.kind] = true
-		}
 		if position >= groupLimit {
-			continue
+			break
 		}
 		ids := append([]int64(nil), group.memberIDs...)
 		if len(ids) > memberLimit {
@@ -213,22 +228,35 @@ func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, in
 			ids = ids[:memberLimit]
 			present := false
 			for _, id := range ids {
-				present = present || id == assessment.UserID
+				present = present || id == userID
 			}
 			if !present {
-				ids[len(ids)-1] = assessment.UserID
+				ids[len(ids)-1] = userID
 				sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 			}
 		}
 		strength, source, description := matrixEvidenceDefinition(group.kind)
 		item := riskRelatedEvidence{
 			Type: group.kind, Key: group.key, UserIDs: ids, TotalUsers: len(group.users),
+			Events:    group.events,
 			Truncated: len(group.users) > memberLimit, FirstSeen: group.firstSeen, LastSeen: group.last,
 			Source: source, Strength: strength, Description: description,
 		}
-		assessment.RelatedEvidence = append(assessment.RelatedEvidence, item)
+		evidence = append(evidence, item)
 	}
-	assessment.RelatedEvidenceTruncated = len(groups) > groupLimit
+	return evidence, len(groups) > groupLimit
+}
+
+func appendRiskRelatedEvidence(assessment *riskAssessment, config riskConfig, index *riskRelatedIndex) {
+	assessment.RelatedEvidence, assessment.RelatedEvidenceTruncated = riskRelatedEvidenceForUser(index, assessment.UserID)
+	hits := map[string]bool{}
+	if index != nil && config.ReviewRules.RelatedAccountsEnabled {
+		for _, group := range index.byUser[assessment.UserID] {
+			if len(group.users) >= config.ReviewRules.RelatedAccountMinUsers {
+				hits[group.kind] = true
+			}
+		}
+	}
 	if assessment.RelatedEvidenceTruncated {
 		assessment.DataNotes = append(assessment.DataNotes, "关联证据组超过展示上限，已按关联人数排序展示前 10 组；规则仍检查全部组。")
 	}

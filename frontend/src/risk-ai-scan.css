@@ -63,6 +63,42 @@
   gap: 8px;
 }
 
+.rc-multi-account {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding-block: 20px;
+  border-block: 1px solid hsl(var(--border));
+}
+
+.rc-multi-account-summary {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding-block: 14px;
+  border-block: 1px solid hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+  font-size: .75rem;
+  line-height: 1.7;
+}
+
+.rc-multi-account-summary > strong {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: hsl(var(--foreground));
+  font-size: .8125rem;
+  font-weight: 600;
+}
+
+.rc-multi-account-summary > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 @media (max-width: 639px) {
   .rc-scan-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));

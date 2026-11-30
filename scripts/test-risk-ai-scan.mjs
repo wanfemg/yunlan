@@ -316,10 +316,20 @@ async function verifyRealScan(page) {
         response.end(JSON.stringify({ error: { message: 'local temporary failure' } }))
         return
       }
-      const result = account => ({
-        risk_level: 'medium', confidence: .8, evidence_ids: (account.findings || []).map(finding => finding.id),
-        reason: 'Structured local review', recommendation: 'review',
-      })
+      const result = account => {
+        const relations = account.multi_account_evidence || []
+        const evidenceIDs = [...new Set(relations.map(evidence => evidence.evidence_id))]
+        assert.ok(evidenceIDs.every(id => typeof id === 'string' && id.length > 0),
+          'Multi-account evidence must carry opaque provider reference IDs')
+        return {
+          risk_level: 'medium', confidence: .8, evidence_ids: (account.findings || []).map(finding => finding.id),
+          reason: 'Structured local review', recommendation: 'review',
+          ...(relations.length ? { multi_account: {
+            verdict: 'insufficient', confidence: .3, evidence_ids: evidenceIDs,
+            reason: 'Observed account relationships require further evidence before attributing them to one person.',
+          } } : {}),
+        }
+      }
       const content = input.items ? {
         items: input.items.map(item => ({
           item_ref: item.item_ref,
@@ -340,6 +350,7 @@ async function verifyRealScan(page) {
   const port = provider.address().port
   let config = {
     ...original, enabled: false, auto_execute: false, dry_run: true,
+    multi_account_enabled: true, multi_account_window_seconds: 604800,
     ai: {
       ...original.ai, enabled: true, base_url: `http://${providerHost}:${port}`, api_key: 'local-ai-scan-only',
       model: `local-ui-${page.viewportSize().width}`, timeout_seconds: 10, concurrency: 3,
@@ -389,8 +400,16 @@ async function verifyRealScan(page) {
     assert.equal(patrolled.rules_checked, patrolled.user_ids.length)
     assert.equal(patrolled.ai_requests, requests.length - patrolStart)
     assert.equal(patrolled.banned, 0)
-    assert.ok(patrolled.ai_skipped > 0, 'Full-range rule checks must not send every active account to AI')
-    console.log(`Real incremental: checked=${patrolled.rules_checked}, hits=${patrolled.rule_hits}, skipped=${patrolled.ai_skipped}, completed items=${patrolled.ai_completed}, cached items=${patrolled.ai_cached}, actual requests=${patrolled.ai_requests}, covered accounts=${patrolled.ai_accounts}.`)
+    const patrolAccounts = requests.slice(patrolStart).flatMap(request => request.input.items
+      ? request.input.items.flatMap(item => item.accounts) : [request.input])
+    assert.ok(patrolAccounts.length > 0, 'The demo patrol must reach the local AI provider')
+    assert.ok(patrolAccounts.every(account => account.findings?.length || account.multi_account_evidence?.length),
+      'Incremental patrol must send only accounts with rule findings or multi-account evidence')
+    assert.ok(patrolAccounts.some(account => account.multi_account_evidence?.length),
+      'Matrix relationships must automatically reach AI even without high rule scores')
+    assert.ok(patrolled.multi_account_accounts > 0, 'The patrol must include matrix members in its real account scope')
+    assert.ok(patrolled.ai_multi_account_insufficient > 0, 'Structured insufficient verdicts must persist in real scan results')
+    console.log(`Real incremental: checked=${patrolled.rules_checked}, hits=${patrolled.rule_hits}, related accounts=${patrolled.multi_account_accounts}, insufficient verdicts=${patrolled.ai_multi_account_insufficient}, skipped=${patrolled.ai_skipped}, completed items=${patrolled.ai_completed}, cached items=${patrolled.ai_cached}, actual requests=${patrolled.ai_requests}, covered accounts=${patrolled.ai_accounts}.`)
 
     const deep = await start('指定账号深度复核', [102, 103])
     const reviewed = await waitForJob(page, deep.job.id, terminal)

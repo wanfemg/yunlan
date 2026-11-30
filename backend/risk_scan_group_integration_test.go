@@ -85,6 +85,7 @@ func TestRiskScanGroupRetryPreservesVerifiedMemberAction(t *testing.T) {
 				"item_ref": input.Items[0].ItemRef, "results": []any{map[string]any{
 					"account_ref": first.AccountRef, "risk_level": "high", "confidence": .9,
 					"evidence_ids": evidence, "reason": "review supplied deterministic evidence", "recommendation": "ban",
+					"multi_account": riskAIExecutionFixtureMultiAccount(first),
 				}},
 			}}})
 			return
@@ -101,6 +102,7 @@ func TestRiskScanGroupRetryPreservesVerifiedMemberAction(t *testing.T) {
 		riskAIExecutionEnvelope(w, map[string]any{
 			"risk_level": "high", "confidence": .9, "evidence_ids": evidence,
 			"reason": "review failed member only", "recommendation": "ban",
+			"multi_account": riskAIExecutionFixtureMultiAccount(account),
 		})
 	}))
 	defer provider.Close()

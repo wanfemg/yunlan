@@ -28,18 +28,22 @@ type riskGlobalFailureContext struct {
 }
 
 type riskPreparedScanEvidence struct {
-	Users             map[int64]riskUserState
-	Reviews           map[int64]*riskReviewRecord
-	Fingerprints      map[int64]string
-	RulesFingerprints map[int64]string
-	Groups            [][]int64
-	key               string
-	start             int64
-	end               int64
-	related           *riskRelatedIndex
-	historyComplete   bool
-	globalFailures    map[int64][]riskGlobalFailureContext
-	failuresExplained map[int64]bool
+	Users                       map[int64]riskUserState
+	Reviews                     map[int64]*riskReviewRecord
+	Fingerprints                map[int64]string
+	RulesFingerprints           map[int64]string
+	MultiAccountFingerprints    map[int64]string
+	Groups                      [][]int64
+	key                         string
+	start                       int64
+	end                         int64
+	related                     *riskRelatedIndex
+	historyComplete             bool
+	multiAccountStart           int64
+	multiAccountRelated         *riskRelatedIndex
+	multiAccountHistoryComplete bool
+	globalFailures              map[int64][]riskGlobalFailureContext
+	failuresExplained           map[int64]bool
 }
 
 func riskEvidenceDigest(value any) string {
@@ -55,6 +59,29 @@ func riskEvidenceRuleConfig(config riskConfig) riskConfig {
 	config.Whitelist = append([]int64(nil), config.Whitelist...)
 	sort.Slice(config.Whitelist, func(i, j int) bool { return config.Whitelist[i] < config.Whitelist[j] })
 	return config
+}
+
+func riskMultiAccountUserFingerprint(config riskConfig, index *riskRelatedIndex, userID, floor int64, complete bool) string {
+	if !config.MultiAccountEnabled || index == nil || len(index.byUser[userID]) == 0 {
+		return ""
+	}
+	window := config.MultiAccountWindowSeconds
+	if window <= 0 {
+		window = riskAccountMatrixDefaultWindow
+	}
+	relations := make([]string, 0, len(index.byUser[userID]))
+	for _, group := range index.byUser[userID] {
+		relations = append(relations, group.fingerprint)
+	}
+	sort.Strings(relations)
+	return riskEvidenceDigest(struct {
+		Revision  int
+		UserID    int64
+		Window    int64
+		Floor     int64
+		Complete  bool
+		Relations []string
+	}{riskDetectionRevision, userID, window, floor, complete, relations})
 }
 
 type riskGlobalFailureBucket struct {
@@ -331,35 +358,50 @@ func (s *dashboardService) prepareRiskScanEvidence(
 		return nil, err
 	}
 	relationEvents := snapshot.events
-	var related *riskRelatedIndex
-	if knownUsers == nil {
-		related = snapshot.relatedIndex(start, end)
-	} else {
+	if knownUsers != nil {
 		relationEvents = make([]networkEvent, 0, len(snapshot.events))
 		for _, event := range snapshot.events {
 			if event.UserID <= 0 || knownUsers[event.UserID] {
 				relationEvents = append(relationEvents, event)
 			}
 		}
-		related = newRiskRelatedIndex(relationEvents, start, end)
+	}
+	relationIndex := func(start, end int64) *riskRelatedIndex {
+		if knownUsers == nil {
+			return snapshot.relatedIndex(start, end)
+		}
+		related := newRiskRelatedIndex(relationEvents, start, end)
 		snapshot.mu.Lock()
 		if snapshot.related == nil {
 			snapshot.related = map[string]*riskRelatedIndex{}
 		}
 		snapshot.related[fmt.Sprintf("%d:%d", start, end)] = related
 		snapshot.mu.Unlock()
+		return related
 	}
+	related := relationIndex(start, end)
 	prepared := &riskPreparedScanEvidence{
 		Users: users, Reviews: reviews, Fingerprints: make(map[int64]string, len(users)),
-		RulesFingerprints: make(map[int64]string, len(users)), Groups: [][]int64{},
+		RulesFingerprints:        make(map[int64]string, len(users)),
+		MultiAccountFingerprints: make(map[int64]string, len(users)), Groups: [][]int64{},
 		key: key, start: start, end: end, related: related, historyComplete: complete,
 		globalFailures: map[int64][]riskGlobalFailureContext{}, failuresExplained: map[int64]bool{},
+	}
+	groupIndex := related
+	if config.MultiAccountEnabled {
+		prepared.multiAccountStart, _ = s.riskMultiAccountWindow(config, end)
+		prepared.multiAccountRelated = relationIndex(prepared.multiAccountStart, end)
+		prepared.multiAccountHistoryComplete, err = snapshot.historyCompleteFor(ctx, s.network, prepared.multiAccountStart)
+		if err != nil {
+			return nil, err
+		}
+		groupIndex = prepared.multiAccountRelated
 	}
 	if complete {
 		prepared.globalFailures, prepared.failuresExplained = riskGlobalFailureEvidence(relationEvents, start, end, floor, config)
 	}
 	memberSets := make(map[string]bool)
-	for _, group := range prepared.related.groups {
+	for _, group := range groupIndex.groups {
 		setKey := riskEvidenceDigest(group.memberIDs)
 		if !memberSets[setKey] {
 			memberSets[setKey] = true
@@ -413,20 +455,30 @@ func (s *dashboardService) prepareRiskScanEvidence(
 		sort.Strings(eventDigests)
 		relations := make([]string, 0, len(prepared.related.byUser[id]))
 		for _, group := range prepared.related.byUser[id] {
-			relations = append(relations, group.fingerprint)
+			relations = append(relations, "rule:"+group.fingerprint)
+		}
+		multiAccountComplete := false
+		if prepared.multiAccountRelated != nil && len(prepared.multiAccountRelated.byUser[id]) > 0 {
+			for _, group := range prepared.multiAccountRelated.byUser[id] {
+				relations = append(relations, "multi_account:"+group.fingerprint)
+			}
+			multiAccountComplete = prepared.multiAccountHistoryComplete
 		}
 		sort.Strings(relations)
 		base := riskEvidenceDigest(struct {
-			Revision  int
-			Rules     riskConfig
-			Floor     int64
-			User      riskUserState
-			Events    []string
-			Relations []string
-			Coverage  map[string]any
-			Failures  []riskGlobalFailureContext
-		}{riskDetectionRevision, rules, floor, user, eventDigests, relations, coverage, prepared.globalFailures[id]})
+			Revision             int
+			Rules                riskConfig
+			Floor                int64
+			User                 riskUserState
+			Events               []string
+			Relations            []string
+			Coverage             map[string]any
+			Failures             []riskGlobalFailureContext
+			MultiAccountComplete bool
+		}{riskDetectionRevision, rules, floor, user, eventDigests, relations, coverage, prepared.globalFailures[id], multiAccountComplete})
 		prepared.RulesFingerprints[id] = base
+		prepared.MultiAccountFingerprints[id] = riskMultiAccountUserFingerprint(config, prepared.multiAccountRelated,
+			id, floor, prepared.multiAccountHistoryComplete)
 		prepared.Fingerprints[id] = riskEvidenceDigest(struct {
 			Rules  string
 			Review *riskReviewRecord
@@ -450,6 +502,33 @@ func (s *dashboardService) enrichRiskPreparedAssessment(
 	assessment.EvidenceFingerprint = prepared.Fingerprints[assessment.UserID]
 	assessment.RulesFingerprint = prepared.RulesFingerprints[assessment.UserID]
 	assessment.LatestReview = prepared.Reviews[assessment.UserID]
+	assessment.MultiAccountWindowStart, assessment.MultiAccountWindowEnd = 0, 0
+	assessment.MultiAccountWindowSeconds = 0
+	assessment.MultiAccountHistoryComplete = false
+	assessment.MultiAccountFingerprint = prepared.MultiAccountFingerprints[assessment.UserID]
+	assessment.MultiAccountEvidence = []riskRelatedEvidence{}
+	assessment.MultiAccountEvidenceTruncated = false
+	if config.MultiAccountEnabled {
+		assessment.MultiAccountWindowStart, assessment.MultiAccountWindowEnd = prepared.multiAccountStart, prepared.end
+		assessment.MultiAccountWindowSeconds = config.MultiAccountWindowSeconds
+		if assessment.MultiAccountWindowSeconds <= 0 {
+			assessment.MultiAccountWindowSeconds = riskAccountMatrixDefaultWindow
+		}
+		assessment.MultiAccountHistoryComplete = prepared.multiAccountHistoryComplete
+		assessment.MultiAccountEvidence, assessment.MultiAccountEvidenceTruncated =
+			riskRelatedEvidenceForUser(prepared.multiAccountRelated, assessment.UserID)
+		if len(assessment.MultiAccountEvidence) > 0 {
+			assessment.DataNotes = append(assessment.DataNotes,
+				"多号复核使用独立关联窗口；共享出口只用于筛选待复核账号，不增加规则分数或自动处置资格。")
+			if !prepared.multiAccountHistoryComplete {
+				assessment.DataNotes = append(assessment.DataNotes, "多号复核窗口的历史覆盖不完整，未观察到的关联不能视为不存在。")
+			}
+		}
+		if assessment.MultiAccountEvidenceTruncated {
+			assessment.DataNotes = append(assessment.DataNotes,
+				"多号关联证据按人数展示前 10 组、每组前 20 个账号；扫描分组和证据指纹仍覆盖全部直接关系。")
+		}
+	}
 	assessment.Review = nil
 	if review := assessment.LatestReview; review != nil && review.RuleVersion == config.Version &&
 		review.DetectionRevision == riskDetectionRevision &&

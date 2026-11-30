@@ -88,6 +88,7 @@ jobs:
           SITEADMIN_TEST_AI_HOST="$(docker network inspect yunlan_default --format '{{(index .IPAM.Config 0).Gateway}}')" \
           SITEADMIN_REAL_AI_SCAN=1 node scripts/test-risk-ai-scan.mjs
           node scripts/test-client-matrix-ui.mjs
+          node scripts/test-multi-account-scan.mjs
       - name: Reproduce and migrate legacy multi-file labels
         run: |
           docker network create yunlan-ci-upstream

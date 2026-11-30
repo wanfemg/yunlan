@@ -10,6 +10,8 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { Select } from './components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
+import { multiAccountVerdictLabels } from './RiskEvidence'
+import type { MultiAccountResult } from './RiskEvidence'
 import './account-matrix.css'
 
 type Evidence = {
@@ -22,11 +24,25 @@ type Member = {
   browser_ids?: string[]; login_ips?: string[]; call_ips?: string[]; token_ids?: string[]
   inviter_id?: number; login_events: number; call_events: number; first_seen: number; last_seen: number
   details_truncated: boolean
+  ai_review?: MatrixAIReview
+}
+type MatrixAIReview = {
+  status: 'pending' | 'reviewed' | 'failed' | 'excluded' | 'disabled'
+  verdict?: MultiAccountResult['verdict']
+  cached?: boolean
+  assessed_at?: number
+  reason?: string
+  assessment_id?: string
+}
+type MatrixAISummary = {
+  total: number; reviewed: number; pending: number; failed: number; excluded: number
+  suspected: number; insufficient: number; not_suspected: number; cached: number
 }
 type Group = {
   id: string; strength: string; level: string; reason: string; members: Member[]; evidence: Evidence[]
   total_users: number; total_events: number; login_events: number; call_events: number
   first_seen: number; last_seen: number; truncated: boolean; evidence_truncated: boolean
+  ai_review?: MatrixAISummary
 }
 type Matrix = {
   as_of: number; window_start: number; window_end: number; log_read_start: number; timezone: string
@@ -86,9 +102,20 @@ function MatrixValues({ values, label, render }: {
   </div>
 }
 
-export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, actionsDisabled = false }: {
+function MatrixReviewStatus({ review }: { review?: MatrixAIReview }) {
+  const label = review?.status === 'reviewed'
+    ? review.verdict ? multiAccountVerdictLabels[review.verdict] : '已复核，暂无多号结论'
+    : review?.status === 'pending' ? '待 AI 多号复核'
+      : review?.status === 'failed' ? 'AI 复核失败'
+        : review?.status === 'excluded' ? '保护策略已排除'
+          : review?.status === 'disabled' ? '自动多号复核未启用' : 'AI 复核状态未提供'
+  return <div className="am-ai-review-status"><Badge variant={review?.verdict === 'suspected' ? 'warning' : review?.status === 'failed' ? 'destructive' : 'outline'} className="max-w-full whitespace-normal" title={review?.reason}>{label}</Badge>{review?.cached && <Badge variant="secondary">缓存复用</Badge>}</div>
+}
+
+export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, actionsDisabled = false, multiAccountEnabled, multiAccountWindowSeconds = 604800 }: {
   tokenVersion: number; revision: number; onUnauthorized: () => void
   onReviewGroup?: (selection: MatrixReviewSelection) => void; actionsDisabled?: boolean
+  multiAccountEnabled?: boolean; multiAccountWindowSeconds?: number
 }) {
   const { openIP, openUser, openToken } = useIPDetails()
   const [period, setPeriod] = useState('7d')
@@ -195,6 +222,7 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
         {matrix.warnings.map(value => <p key={value}>{value}</p>)}
       </div></details>
     </>}
+    <p className="am-ai-scope" aria-label="矩阵自动复核范围">{multiAccountEnabled === undefined ? '一人多号自动检测策略尚未读取。' : multiAccountEnabled === false ? '一人多号自动检测已关闭。' : `增量巡检自动纳入最近 ${multiAccountWindowSeconds % 86400 === 0 ? `${multiAccountWindowSeconds / 86400} 天` : `${multiAccountWindowSeconds} 秒`} 的关联账号，包括共享 IP 线索；启用 AI 后按证据变化复核。`}当前矩阵筛选和固定窗口用于查看与手动选组，组内状态反映已保存证据的复核覆盖。</p>
     {loading ? <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="h-5 w-5 animate-spin" />正在读取账号关系…</div>
       : !matrix?.groups.length ? <div className="flex min-h-52 flex-col items-center justify-center gap-2 border-y py-8"><UsersRound className="h-7 w-7 text-muted-foreground" /><p className="text-sm">{UI_PREVIEW_ONLY ? '数据获取已暂停' : error ? '账号矩阵暂不可用' : '当前筛选没有多账号直接关联'}</p><p className="max-w-xl text-center text-xs leading-5 text-muted-foreground">缺失的历史不作安全结论；同一 User-Agent 不建立设备关联。</p></div>
         : <div className="am-workspace">
@@ -208,17 +236,25 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
               <strong className="am-group__key" title={primary?.key}>{evidenceIdentity(primary)}</strong>
               <span className="am-group__counts"><span>{numbers.format(item.total_users)} 个账号</span><Badge variant={item.strength === 'high' ? 'warning' : 'outline'}>{item.strength === 'high' ? '直接证据' : '出口线索'}</Badge></span>
               <small>{numbers.format(item.total_events)} 条证据 · {shortTime(item.last_seen)}</small>
+              {item.ai_review && <span className="am-group__review">AI 已复核 {item.ai_review.reviewed}/{item.ai_review.total}{item.ai_review.pending > 0 ? ` · 待扫 ${item.ai_review.pending}` : ''}{item.ai_review.suspected > 0 ? ` · 疑似 ${item.ai_review.suspected}` : ''}</span>}
               {item.evidence.length > 1 && <span className="am-group__additional">另 {item.evidence.length - 1} 项关联依据</span>}
             </button>
           })}</nav>
           {group && <section className="am-group-detail" aria-label="当前关联组详情">
-            <div className="am-detail-heading"><div><h3>{group.total_users} 个关联账号</h3><div className="am-detail-heading__badges"><Badge variant={group.strength === 'high' ? 'warning' : 'outline'}>{confidenceLabels[group.strength]}</Badge><Badge variant="secondary">人工复核</Badge></div></div>
+            <div className="am-detail-heading"><div><h3>{group.total_users} 个关联账号</h3><div className="am-detail-heading__badges"><Badge variant={group.strength === 'high' ? 'warning' : 'outline'}>{confidenceLabels[group.strength]}</Badge><Badge variant="secondary">{group.ai_review ? `AI 已复核 ${group.ai_review.reviewed}/${group.ai_review.total}` : 'AI 状态未提供'}</Badge></div></div>
               {onReviewGroup && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled || UI_PREVIEW_ONLY || group.truncated || group.members.length !== group.total_users} title={group.truncated || group.members.length !== group.total_users ? '成员列表不完整，未提交局部组复核' : '复核当前组成员及当前固定窗口'} onClick={() => onReviewGroup({
                 group_id: group.id, user_ids: group.members.map(member => member.user.id),
                 window_start: matrix.window_start, window_end: matrix.window_end,
                 total_users: group.total_users, truncated: group.truncated,
               })}><ShieldAlert className="mr-2 h-4 w-4" />复核当前组</Button>}
             </div>
+            {group.ai_review && <dl className="am-ai-summary" aria-label="当前关联组 AI 复核覆盖">{([
+              ['待 AI 复核', group.ai_review.pending], ['已复核', group.ai_review.reviewed],
+              ['疑似一人多号', group.ai_review.suspected], ['证据不足', group.ai_review.insufficient],
+              ['本次未支持多号', group.ai_review.not_suspected],
+              ['缓存复用', group.ai_review.cached], ['复核失败', group.ai_review.failed],
+              ['保护策略排除', group.ai_review.excluded],
+            ] as [string, number][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{numbers.format(value)}</dd></div>)}</dl>}
             <div className={`am-interpretation ${group.strength === 'high' ? 'am-interpretation--direct' : ''}`}><ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><p>{group.strength === 'high' ? '存在调用令牌或历史浏览器直接关联，仍需核实共享服务等正常情况。' : '当前为共享公网出口线索，不能据此认定同一设备、同一人或违规。'}</p></div>
             <div className="am-group-facts"><span><LogIn aria-hidden="true" />成功登录 <strong>{numbers.format(group.login_events)}</strong></span><span><Activity aria-hidden="true" />API 调用 <strong>{numbers.format(group.call_events)}</strong></span><span>去重证据 <strong>{numbers.format(group.total_events)}</strong></span><span>最近 {time(group.last_seen)}</span></div>
             <div className="am-section-heading"><h4>关联依据</h4><span>{group.evidence.length}{group.evidence_truncated ? '+' : ''} 项</span></div>
@@ -233,8 +269,9 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
             })}</div>
             {group.evidence_truncated && <p className="text-xs text-amber-600">显示前 100 项证据，事件总数使用全部证据计算。</p>}
             <div className="am-section-heading"><h4>关联账号</h4><span>{group.truncated ? `${group.members.length} / ${group.total_users}` : group.members.length} 个账号</span></div>
-            <div className="am-members-desktop"><Table className="min-w-[680px]" containerClassName="scroll-region scroll-region--lg" containerLabel="关联账号明细"><TableHeader><TableRow>{['账号', '登录 / 调用', '登录 IP', '调用 IP', '令牌'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{group.members.map(member => <TableRow key={member.user.id}>
+            <div className="am-members-desktop"><Table className="min-w-[870px]" containerClassName="scroll-region scroll-region--lg" containerLabel="关联账号明细"><TableHeader><TableRow>{['账号', 'AI 多号复核', '登录 / 调用', '登录 IP', '调用 IP', '令牌'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{group.members.map(member => <TableRow key={member.user.id}>
               <TableCell>{memberIdentity(member)}<p className="am-member-last">最近 {time(member.last_seen)}</p></TableCell>
+              <TableCell><MatrixReviewStatus review={member.ai_review} />{!!member.ai_review?.assessed_at && <p className="am-member-last">{time(member.ai_review.assessed_at)}</p>}</TableCell>
               <TableCell><div className="am-member-counts"><span>登录 <strong>{numbers.format(member.login_events)}</strong></span><span>调用 <strong>{numbers.format(member.call_events)}</strong></span></div></TableCell>
               <TableCell>{memberIPs(member, 'login')}</TableCell>
               <TableCell>{memberIPs(member, 'api_call')}</TableCell>
@@ -242,6 +279,7 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
             </TableRow>)}</TableBody></Table></div>
             <div className="am-members-mobile" role="list" aria-label="关联账号明细">{group.members.map(member => <article key={member.user.id} className="am-member" role="listitem">
               <header>{memberIdentity(member)}</header>
+              <MatrixReviewStatus review={member.ai_review} />
               <div className="am-member-counts"><span>登录 <strong>{numbers.format(member.login_events)}</strong></span><span>调用 <strong>{numbers.format(member.call_events)}</strong></span><span className="am-member-last">最近 {shortTime(member.last_seen)}</span></div>
               <dl className="am-member-values">
                 <div><dt><LogIn aria-hidden="true" />登录 IP</dt><dd>{memberIPs(member, 'login')}</dd></div>

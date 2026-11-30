@@ -60,6 +60,7 @@ var riskNotificationFindingNames = map[string]string{
 	"call_failure_rate_spike":          "调用失败率突增",
 	"quota_consumption_spike":          "额度消耗突增",
 	"model_failure_concentration":      "模型失败率突增",
+	"ai_multi_account_suspected":       "AI 疑似一人多号，待人工复核",
 }
 
 // Only durable assessments produce alert facts; arbitrary AI explanations and
@@ -75,6 +76,14 @@ func assessmentRiskNotification(assessment riskAssessment) riskNotificationEvent
 		Level: assessment.Level, Score: assessment.Score, FindingIDs: ids,
 		OccurredAt: assessment.CreatedAt, WindowStart: assessment.WindowStart, WindowEnd: assessment.WindowEnd,
 		State: "review",
+	}
+	if riskAssessmentMultiAccountSuspected(assessment) {
+		event.FindingIDs = append(event.FindingIDs, "ai_multi_account_suspected")
+		sort.Strings(event.FindingIDs)
+		if event.Level != "high" {
+			event.Level = "medium"
+		}
+		event.WindowStart, event.WindowEnd = assessment.MultiAccountWindowStart, assessment.MultiAccountWindowEnd
 	}
 	if event.OccurredAt <= 0 {
 		event.OccurredAt = assessment.WindowEnd
