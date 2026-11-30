@@ -264,7 +264,7 @@ func (s *dashboardService) riskCandidatesHTTP(c *gin.Context) {
 	}
 	candidates := make([]riskCandidateRecord, 0, len(active))
 	for _, id := range ids {
-		if active[id] && !riskAssessmentReviewRejected(records[id].payload) {
+		if active[id] {
 			candidates = append(candidates, records[id])
 		}
 	}
@@ -287,7 +287,7 @@ func (s *dashboardService) riskCandidatesHTTP(c *gin.Context) {
 	start, end := min(offset, total), min(offset+limit, total)
 	items := make([]json.RawMessage, 0, end-start)
 	for _, candidate := range candidates[start:end] {
-		items = append(items, candidate.payload)
+		items = append(items, publicRiskAssessment(candidate.payload))
 	}
 	items = s.riskRecordUserLabels(ctx, items)
 	var nextOffset any

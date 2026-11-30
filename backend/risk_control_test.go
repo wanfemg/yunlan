@@ -99,7 +99,7 @@ func TestRiskBurstNeedsBothTokenFanoutAndRequestThreshold(t *testing.T) {
 			OccurredAt: 80, Result: "success", IP: "8.8.8.1"})
 	}
 	result := evaluateRiskEvents(101, 100, 200, config, events)
-	if !result.AutoEligible || result.Score != 80 || len(result.Findings) != 1 {
+	if result.AutoEligible || result.ProposedAction != "review" || result.Score != 80 || len(result.Findings) != 1 {
 		t.Fatalf("configured combined rule failed: %+v", result)
 	}
 	config.MaxRequestsPerMinute = 7
@@ -319,7 +319,7 @@ func TestRiskDryRunPersistsRealAssessmentWithoutChangingUsers(t *testing.T) {
 	}
 	var assessment riskAssessment
 	_ = json.Unmarshal(assessments[0], &assessment)
-	if assessment.Features.Calls != 6 || !assessment.AutoEligible || !assessment.DryRun {
+	if assessment.Features.Calls != 6 || assessment.AutoEligible || !assessment.DryRun {
 		t.Fatalf("dry-run did not compute actual evidence: %+v", assessment)
 	}
 }
@@ -573,7 +573,7 @@ func TestRiskFinalAuditFailureNeverReportsSuccessAfterUpstreamChanged(t *testing
 	}
 }
 
-func TestRiskAutomaticScanUsesCurrentPolicyAndIsResumable(t *testing.T) {
+func TestRiskDetectionScanNeverChangesUsersAndIsResumable(t *testing.T) {
 	service := riskTestService()
 	service.config.NetworkHistoryComplete = true
 	state, calls := riskTestUser(service, 1)
@@ -603,12 +603,12 @@ func TestRiskAutomaticScanUsesCurrentPolicyAndIsResumable(t *testing.T) {
 	if err := service.runRiskJob(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if state.Status != 2 || *calls != 1 {
-		t.Fatalf("configured scan did not apply verified action: state=%+v calls=%d", state, *calls)
+	if state.Status != 1 || *calls != 0 {
+		t.Fatalf("detection scan changed an account: state=%+v calls=%d", state, *calls)
 	}
 	var stored riskScanJob
 	_, _ = service.risk.get(ctx, "job:"+job.ID, &stored)
-	if stored.Banned != 1 || stored.State != "complete" {
+	if stored.Banned != 0 || stored.State != "complete" {
 		t.Fatalf("scan result is incorrect: %+v", stored)
 	}
 	// Restart from the persisted cursor before this user to exercise replay.
@@ -616,7 +616,7 @@ func TestRiskAutomaticScanUsesCurrentPolicyAndIsResumable(t *testing.T) {
 	if err := service.risk.put(ctx, "job:"+job.ID, stored); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.runRiskJob(ctx, job.ID); err != nil || *calls != 1 {
+	if err := service.runRiskJob(ctx, job.ID); err != nil || *calls != 0 {
 		t.Fatalf("resumed scan repeated the upstream action: %v calls=%d", err, *calls)
 	}
 	assessments, err := service.risk.list(ctx, "assessment:", 10)
@@ -629,13 +629,8 @@ func TestRiskAutomaticScanUsesCurrentPolicyAndIsResumable(t *testing.T) {
 		t.Fatalf("request/consumption baseline is incorrect: %+v", assessment.Features)
 	}
 	actions, err := service.risk.list(ctx, "action:", 10)
-	if err != nil || len(actions) != 1 {
-		t.Fatalf("resumed scan repeated action records: %v %v", actions, err)
-	}
-	var action riskAction
-	_ = json.Unmarshal(actions[0], &action)
-	if action.AssessmentID == "" || action.RuleVersion != config.Version || len(action.EvidenceIDs) != 1 {
-		t.Fatalf("automatic action has no versioned evidence: %+v", action)
+	if err != nil || len(actions) != 0 {
+		t.Fatalf("detection scan created action records: %v %v", actions, err)
 	}
 	changed := config
 	changed.AutoExecute, changed.Version = false, config.Version+1
@@ -647,7 +642,7 @@ func TestRiskAutomaticScanUsesCurrentPolicyAndIsResumable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.runRiskJob(ctx, staleJob.ID); err != nil || state.Status != 1 || *calls != 1 {
+	if err := service.runRiskJob(ctx, staleJob.ID); err != nil || state.Status != 1 || *calls != 0 {
 		t.Fatalf("stale queued policy bypassed current automatic-action switch: %v state=%+v calls=%d", err, state, *calls)
 	}
 }

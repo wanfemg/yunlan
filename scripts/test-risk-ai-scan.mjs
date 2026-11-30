@@ -78,6 +78,12 @@ async function verifyRuleEntrance(page) {
   const retries = []
   const saves = []
   const jobs = []
+  const accountMutations = []
+  page.on('request', request => {
+    if (request.method() !== 'GET' && /\/api\/risk\/(?:actions|users\/\d+\/review)(?:\/|$)/.test(new URL(request.url()).pathname)) {
+      accountMutations.push(new URL(request.url()).pathname)
+    }
+  })
   for (const key of ['concurrency', 'requests_per_minute', 'cache_ttl_seconds', 'batch_size', 'max_input_bytes', 'max_output_tokens', 'retry_limit']) delete config.ai[key]
   await page.route('**/api/risk/config', async route => {
     if (route.request().method() === 'PUT') {
@@ -135,9 +141,9 @@ async function verifyRuleEntrance(page) {
   await page.getByRole('button', { name: '增量巡检', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '执行扫描', exact: true })
   await choose(page, dialog.getByRole('combobox', { name: '扫描模式', exact: true }), '全范围规则检查')
-  assert.equal(await dialog.getByRole('checkbox', { name: /试运行模式/ }).isChecked(), true)
-  assert.equal(await dialog.getByRole('checkbox', { name: /试运行模式/ }).isDisabled(), true,
-    'Rules-only mode must never let the UI request account changes')
+  assert.equal(await dialog.getByRole('checkbox', { name: /试运行模式/ }).count(), 0,
+    'Detection must not expose an account-changing mode')
+  assert.match(await dialog.innerText(), /风险用户与通知/)
   await dialog.getByRole('button', { name: '开始扫描', exact: true }).click()
   await page.getByText('扫描任务已创建，正在等待后台执行。', { exact: true }).waitFor()
   assert.deepEqual(scans, [{ mode: 'rules', user_ids: [], dry_run: true }])
@@ -209,6 +215,10 @@ async function verifyRuleEntrance(page) {
   assert.equal(saves[0].ai.max_output_tokens, 2000)
   assert.equal(saves[0].ai.retry_limit, 0)
   assert.equal(saves[0].api_key, undefined)
+  assert.equal(saves[0].auto_execute, false, 'Saving legacy auto_execute=true must force notification-only operation')
+  assert.equal(saves[0].dry_run, true, 'Saving legacy dry_run=false must force notification-only operation')
+  assert.equal(await page.getByRole('checkbox', { name: /允许规则自动封禁|试运行模式/ }).count(), 0,
+    'AI settings must remove automatic bans and the old dry-run toggle')
   await page.getByRole('heading', { name: 'AI 执行限制', exact: true }).scrollIntoViewIfNeeded()
   await screenshot(page, 'execution-limits')
   console.log('Execution config passed: omitted fields load documented defaults, all limits stay inside ai, explicit zero retry is preserved.')
@@ -260,6 +270,8 @@ async function verifyRuleEntrance(page) {
   await tracked.getByRole('button', { name: '取消后台任务', exact: true }).click()
   await page.getByText('任务已结束，无需继续取消。', { exact: true }).waitFor()
   await tracked.getByText('已完成', { exact: true }).first().waitFor()
+  assert.ok(scans.every(scan => scan.dry_run === true), 'Every scan mode must remain detection-only')
+  assert.deepEqual(accountMutations, [], 'Rules and AI must not submit bans or manual review records')
   console.log('Cancellation race passed: an already finished backend job is not reported as newly cancelled.')
 }
 

@@ -496,10 +496,10 @@ func (s *dashboardService) seedDemoRiskRecords(ctx context.Context, now int64) e
 		}
 		var notes []string
 		if sample.action == "ban" {
-			notes = []string{"演示管理员已完成人工复核，后续处理请查看本站审计记录。"}
+			notes = []string{"演示管理员确认封禁，操作结果见审计记录。"}
 		}
 		if _, err := s.performRiskUserAction(ctx, sample.userID, sample.action,
-			"演示样例：人工复核与状态恢复", "demo-fixture", sample.key, notes...); err != nil {
+			"演示样例：管理员确认封禁与状态恢复", "admin", sample.key, notes...); err != nil {
 			return fmt.Errorf("seed local demo action: %w", err)
 		}
 	}

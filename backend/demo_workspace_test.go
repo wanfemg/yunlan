@@ -106,8 +106,11 @@ func TestDemoWorkspaceUsesRealStatisticsPathsWithLocalActionExamples(t *testing.
 	}
 	for _, payload := range actions {
 		var action riskAction
-		if err := json.Unmarshal(payload, &action); err != nil || action.Operator != "demo-fixture" || createdAt[action.UserID] <= 0 {
+		if err := json.Unmarshal(payload, &action); err != nil || createdAt[action.UserID] <= 0 {
 			t.Fatalf("action does not belong to a local demo account: %+v %v", action, err)
+		}
+		if action.OwnsTransition && action.Operator != "admin" {
+			t.Fatalf("demo state changes must represent confirmed administrator actions: %+v", action)
 		}
 	}
 	for _, payload := range reviews {

@@ -91,26 +91,14 @@ func (s *dashboardService) acquireRiskAssessmentLease(ctx context.Context, userI
 	}
 }
 
-func (s *dashboardService) saveRiskAssessmentWithReview(ctx context.Context, assessment *riskAssessment, records map[string]any) error {
+func (s *dashboardService) saveRiskAssessment(ctx context.Context, assessment *riskAssessment, records map[string]any) error {
 	release, err := s.acquireRiskAssessmentLease(ctx, assessment.UserID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	review, err := s.riskModule().userReview(ctx, assessment.UserID)
-	if err != nil {
-		return err
-	}
-	assessment.LatestReview = review
-	if review != nil && review.RuleVersion == assessment.RuleVersion &&
-		review.DetectionRevision == assessment.DetectionRevision &&
-		(review.AssessmentID == assessment.ID ||
-			review.RulesFingerprint != "" && review.RulesFingerprint == assessment.RulesFingerprint) {
-		assessment.Review = review
-		if review.Status == "false_positive" {
-			assessment.AutoEligible, assessment.ProposedAction = false, "observe"
-		}
-	}
+	assessment.AutoEligible = false
+	riskFinalizeDisposition(assessment)
 	if records == nil {
 		records = make(map[string]any)
 	}
@@ -120,6 +108,7 @@ func (s *dashboardService) saveRiskAssessmentWithReview(ctx context.Context, ass
 
 func (s *dashboardService) createRiskScanWithOptions(ctx context.Context, config riskConfig, ids []int64, mode string, start, end int64) (riskScanJob, error) {
 	config.AI = normalizeRiskAIConfig(config.AI)
+	config.AutoExecute = false
 	if mode == "" {
 		mode = "incremental"
 	}
@@ -241,16 +230,12 @@ func (s *dashboardService) riskRuleAssessment(ctx context.Context, userID int64,
 	if err := s.enrichRiskPreparedAssessment(ctx, &assessment, config, prepared); err != nil {
 		return riskAssessment{}, err
 	}
-	if assessment.Review != nil && assessment.Review.Status == "false_positive" {
-		assessment.AutoEligible, assessment.ProposedAction = false, "observe"
-	}
 	riskFinalizeDisposition(&assessment)
 	return assessment, nil
 }
 
 func riskScanSelectAI(mode string, config riskConfig, assessment riskAssessment) bool {
-	if mode == "rules" || !config.AI.Enabled || assessment.Whitelisted ||
-		(assessment.Review != nil && assessment.Review.Status == "false_positive") {
+	if mode == "rules" || !config.AI.Enabled || assessment.Whitelisted {
 		return false
 	}
 	return mode == "deep" || mode == "matrix" || assessment.Level == "medium" ||
@@ -442,7 +427,10 @@ func riskScanApplyAI(assessment *riskAssessment, user *riskScanUserProgress, res
 		result.MultiAccount != nil && riskAICachedMultiAccountValid(result.MultiAccount, *assessment) {
 		user.MultiAccountVerdict = result.MultiAccount.Verdict
 	}
-	assessment.AutoEligible, assessment.ProposedAction = user.RuleAutoEligible, user.RuleAction
+	assessment.AutoEligible, assessment.ProposedAction = false, user.RuleAction
+	if assessment.ProposedAction == "ban" {
+		assessment.ProposedAction = "review"
+	}
 	if user.MultiAccountVerdict == "suspected" && assessment.ProposedAction == "observe" {
 		assessment.ProposedAction = "review"
 	}
@@ -451,9 +439,9 @@ func riskScanApplyAI(assessment *riskAssessment, user *riskScanUserProgress, res
 		if assessment.ProposedAction == "ban" {
 			assessment.ProposedAction = "review"
 		}
-		assessment.DataNotes = append(assessment.DataNotes, "AI did not return a usable review; automatic execution is blocked for this assessment.")
+		assessment.DataNotes = append(assessment.DataNotes, "AI did not return a usable detection result; inspect saved evidence or retry detection.")
 	}
-	if assessment.Whitelisted || assessment.Review != nil && assessment.Review.Status == "false_positive" {
+	if assessment.Whitelisted {
 		assessment.AutoEligible = false
 	}
 	riskFinalizeDisposition(assessment)
@@ -483,6 +471,7 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 		job.Mode, job.Phase = "incremental", "rules"
 		job.WindowStart, job.ReadFloor = max(s.logReadStart(), job.WindowEnd-job.Config.WindowSeconds), s.logReadStart()
 	}
+	job.Config.AutoExecute = false
 	ctx, cancel := context.WithCancelCause(parent)
 	s.riskScans.mu.Lock()
 	if s.riskScans.running == nil {
@@ -606,22 +595,6 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 		return err
 	}
 	for userID, assessment := range assessments {
-		if !users[userID].ActionDone {
-			actionDigest := sha256.Sum256([]byte(job.ID + ":" + strconv.FormatInt(userID, 10)))
-			var action riskAction
-			found, err := store.get(ctx, "action:"+hex.EncodeToString(actionDigest[:]), &action)
-			if err != nil {
-				return err
-			}
-			if found && action.Action == "ban" && action.Operator == "risk-scan" && action.AssessmentID == assessment.ID &&
-				action.State == "verified" && action.OwnsTransition && sameRiskUserState(action.After, prepared.Users[userID]) {
-				users[userID].ActionDone, users[userID].ActionError, users[userID].Banned = true, false, true
-				assessment.ActionID, assessment.ActionError = action.ID, ""
-				if err := s.saveRiskAssessmentWithReview(ctx, assessment, map[string]any{riskScanUserKey(job.ID, userID): users[userID]}); err != nil {
-					return err
-				}
-			}
-		}
 		if !users[userID].ActionDone && assessment.EvidenceFingerprint != "" &&
 			assessment.EvidenceFingerprint != prepared.Fingerprints[userID] {
 			return errRiskScanStale
@@ -664,8 +637,7 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 			user.MultiAccountRelated = len(assessment.MultiAccountEvidence) > 0
 			user.RuleAutoEligible, user.RuleAction = assessment.AutoEligible, assessment.ProposedAction
 			user.AISelected = riskScanSelectAI(job.Mode, job.Config, assessment)
-			user.ActionDone = !user.AISelected && (job.Mode == "rules" || !job.Config.AutoExecute ||
-				job.Config.DryRun || !assessment.AutoEligible || assessment.Whitelisted)
+			user.ActionDone = !user.AISelected
 			if user.AISelected {
 				assessment.AI = riskAIResult{Status: "pending"}
 				assessment.AutoEligible = false
@@ -786,21 +758,6 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 				if assessment == nil {
 					return errors.New("AI result does not belong to this scan")
 				}
-				review, err := store.userReview(ctx, userID)
-				if err != nil {
-					return err
-				}
-				beforeID, afterID := "", ""
-				if assessment.LatestReview != nil {
-					beforeID = assessment.LatestReview.ID
-				}
-				if review != nil {
-					afterID = review.ID
-				}
-				if beforeID != afterID {
-					cancel(errRiskScanStale)
-					return errRiskScanStale
-				}
 				riskScanApplyAI(assessment, users[userID], result)
 				assessment.AIFromCache = progress.State == "cached"
 				wasReviewed := users[userID].AIReviewed
@@ -837,42 +794,12 @@ func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (re
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if job.Mode != "rules" && job.Config.AutoExecute && !job.Config.DryRun && assessment.AutoEligible && !assessment.Whitelisted {
-			if err := s.riskScanCurrent(ctx, job); err != nil {
-				return err
-			}
-			evidenceIDs := make([]string, 0, len(assessment.Findings))
-			for _, finding := range assessment.Findings {
-				evidenceIDs = append(evidenceIDs, finding.ID)
-			}
-			actionCtx := context.WithValue(ctx, riskEvidenceKey{}, riskActionEvidence{
-				AssessmentID: assessment.ID, RuleVersion: assessment.RuleVersion, DetectionRevision: assessment.DetectionRevision, EvidenceIDs: evidenceIDs,
-			})
-			action, actionErr := s.performRiskUserAction(actionCtx, userID, "ban",
-				"Configured deterministic rule: token_fanout_with_burst; assessment "+assessment.ID, "risk-scan",
-				job.ID+":"+strconv.FormatInt(userID, 10),
-				"自动扫描批次 "+job.ID+"；规则版本 "+strconv.FormatInt(assessment.RuleVersion, 10)+"；命中 token_fanout_with_burst。")
-			if actionErr != nil {
-				user.ActionError = true
-				assessment.ActionError = "action did not complete; inspect action records"
-				if len(job.Errors) < 100 {
-					job.Errors = append(job.Errors, fmt.Sprintf("user %d: action requires review", userID))
-				}
-			} else {
-				user.ActionError, user.ActionDone = false, true
-				assessment.ActionError = ""
-				if saved, ok := action["action"].(riskAction); ok {
-					assessment.ActionID = saved.ID
-					user.Banned = saved.OwnsTransition && saved.State == "verified"
-				}
-			}
-		} else {
-			user.ActionDone = true
-		}
+		user.ActionDone, user.ActionError = true, false
+		assessment.AutoEligible, assessment.ActionError = false, ""
 		if user.Banned {
 			job.Banned++
 		}
-		if err := s.saveRiskAssessmentWithReview(ctx, assessment, map[string]any{"job:" + job.ID: job,
+		if err := s.saveRiskAssessment(ctx, assessment, map[string]any{"job:" + job.ID: job,
 			riskScanUserKey(job.ID, userID): user}); err != nil {
 			return err
 		}

@@ -112,10 +112,11 @@ function MatrixReviewStatus({ review }: { review?: MatrixAIReview }) {
   return <div className="am-ai-review-status"><Badge variant={review?.verdict === 'suspected' ? 'warning' : review?.status === 'failed' ? 'destructive' : 'outline'} className="max-w-full whitespace-normal" title={review?.reason}>{label}</Badge>{review?.cached && <Badge variant="secondary">缓存复用</Badge>}</div>
 }
 
-export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, onBanUser, actionsDisabled = false, multiAccountEnabled, multiAccountWindowSeconds = 604800 }: {
+export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, onReviewGroup, onBanUser, actionsDisabled = false, reviewDisabled = actionsDisabled, multiAccountEnabled, multiAccountWindowSeconds = 604800 }: {
   tokenVersion: number; revision: number; onUnauthorized: () => void
   onReviewGroup?: (selection: MatrixReviewSelection) => void; actionsDisabled?: boolean
-  onBanUser?: (id: number, context?: BanContext) => Promise<void> | void
+  reviewDisabled?: boolean
+  onBanUser?: (id: number, context?: BanContext) => void
   multiAccountEnabled?: boolean; multiAccountWindowSeconds?: number
 }) {
   const { openIP, openUser, openToken } = useIPDetails()
@@ -130,7 +131,6 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
   const [loading, setLoading] = useState(!UI_PREVIEW_ONLY)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState('')
-  const [banning, setBanning] = useState<number | null>(null)
   const pinnedWindow = useRef<{ start: number; end: number } | null>(null)
   const callback = useRef(onUnauthorized)
   callback.current = onUnauthorized
@@ -193,25 +193,23 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
   const memberIPs = (member: Member, source: 'login' | 'api_call') => <MatrixValues values={source === 'login' ? member.login_ips : member.call_ips} label={source === 'login' ? '登录 IP' : '调用 IP'} render={ip => <button type="button" className="ip-inline-button" title={`查看${source === 'login' ? '登录' : '调用'} IP`} onClick={() => inspectIP(ip, source, member.user.id)}><code>{ip}</code></button>} />
   const memberTokens = (member: Member) => <MatrixValues values={member.token_ids} label="令牌" render={token => <button type="button" className="ip-inline-button" title="查看令牌分析" onClick={() => openToken(Number(token), undefined, 'custom', range)}><KeyRound className="h-3.5 w-3.5" aria-hidden="true" /><code>#{token}</code></button>} />
   const canBanMember = (member: Member) => Number.isSafeInteger(member.user.id) && member.user.id > 0 &&
-    (member.user.role ?? 0) < 10 && (member.user.status ?? 1) === 1
+    Number.isInteger(member.user.role) && member.user.role! < 10 && member.user.status === 1
   const banMember = (member: Member) => {
-    if (!onBanUser || banning != null || actionsDisabled || UI_PREVIEW_ONLY || !canBanMember(member)) return
-    setBanning(member.user.id)
-    void Promise.resolve(onBanUser(member.user.id, {
-      detection_at: member.ai_review?.assessed_at ?? member.last_seen,
+    if (!onBanUser || actionsDisabled || UI_PREVIEW_ONLY || !canBanMember(member)) return
+    onBanUser(member.user.id, member.ai_review?.status === 'reviewed' ? {
+      detection_at: member.ai_review.assessed_at,
       verdict: member.ai_review?.verdict,
       ai_reason: member.ai_review?.reason,
-    })).finally(() => setBanning(current => current === member.user.id ? null : current))
+    } : undefined)
   }
   const banButton = (member: Member) => {
-    const disabled = !onBanUser || actionsDisabled || UI_PREVIEW_ONLY || banning === member.user.id || !canBanMember(member)
+    const disabled = !onBanUser || actionsDisabled || UI_PREVIEW_ONLY || !canBanMember(member)
     const label = (member.user.role ?? 0) >= 10 ? '管理员受保护'
-      : (member.user.status ?? 1) === 2 ? '已封禁'
-        : banning === member.user.id ? '正在封禁…' : '封禁'
+      : member.user.status === 2 ? '已封禁' : '封禁'
     return <Button type="button" size="sm" variant="destructive" disabled={disabled}
-      title={(member.user.role ?? 0) >= 10 ? '管理员账号受保护' : (member.user.status ?? 1) === 2 ? '该用户已封禁' : (member.user.status ?? 1) !== 1 ? '账号状态不可用' : '点击后立即封禁此用户'}
+      title={(member.user.role ?? 0) >= 10 ? '管理员账号受保护' : member.user.status === 2 ? '该用户已封禁' : !canBanMember(member) ? '账号资料或状态不可用' : '确认后封禁此用户'}
       onClick={() => banMember(member)}>
-      {banning === member.user.id ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <ShieldBan className="mr-2 h-4 w-4" />}
+      <ShieldBan className="mr-2 h-4 w-4" />
       {label}
     </Button>
   }
@@ -267,7 +265,7 @@ export default function AccountMatrix({ tokenVersion, revision, onUnauthorized, 
           })}</nav>
           {group && <section className="am-group-detail" aria-label="当前关联组详情">
             <div className="am-detail-heading"><div><h3>{group.total_users} 个关联账号</h3><div className="am-detail-heading__badges"><Badge variant={group.strength === 'high' ? 'warning' : 'outline'}>{confidenceLabels[group.strength]}</Badge><Badge variant="secondary">{group.ai_review ? `AI 已复核 ${group.ai_review.reviewed}/${group.ai_review.total}` : 'AI 状态未提供'}</Badge></div></div>
-              {onReviewGroup && <Button type="button" variant="outline" size="sm" disabled={actionsDisabled || UI_PREVIEW_ONLY || group.truncated || group.members.length !== group.total_users} title={group.truncated || group.members.length !== group.total_users ? '成员列表不完整，未提交局部组复核' : '复核当前组成员及当前固定窗口'} onClick={() => onReviewGroup({
+              {onReviewGroup && <Button type="button" variant="outline" size="sm" disabled={reviewDisabled || UI_PREVIEW_ONLY || group.truncated || group.members.length !== group.total_users} title={group.truncated || group.members.length !== group.total_users ? '成员列表不完整，未提交局部组复核' : '复核当前组成员及当前固定窗口'} onClick={() => onReviewGroup({
                 group_id: group.id, user_ids: group.members.map(member => member.user.id),
                 window_start: matrix.window_start, window_end: matrix.window_end,
                 total_users: group.total_users, truncated: group.truncated,

@@ -57,7 +57,7 @@ func TestRiskNotificationsAggregateDeduplicateEscalateAndResolve(t *testing.T) {
 		}
 	}
 	records := notificationTestRecords(t, s)
-	if len(records) != 1 || len(records[0].Events) != 2 || !strings.Contains(records[0].Title, "需处置") {
+	if len(records) != 1 || len(records[0].Events) != 2 || !strings.Contains(records[0].Title, "风险用户") {
 		t.Fatalf("risk digest did not merge/escalate distinct accounts: %+v", records)
 	}
 	if err := s.enqueueRiskNotification(t.Context(), notificationTestEvent(1, *now+3, "low")); err != nil {
@@ -123,7 +123,7 @@ func TestRiskNotificationsLatestSeverityUpdatesOrRetractsQueuedRisk(t *testing.T
 			if minimum == "high" && record.State != "skipped" {
 				t.Fatal("risk below the selected threshold remained sendable")
 			}
-			if minimum == "medium" && (record.State != "pending" || strings.Contains(record.Title, "需处置") ||
+			if minimum == "medium" && (record.State != "pending" || !strings.Contains(record.Title, "风险用户") ||
 				record.Events[0].Level != "medium") {
 				t.Fatalf("queued severity did not follow the latest verdict: %+v", record)
 			}
@@ -242,7 +242,7 @@ func TestRiskNotificationsIncidentFlappingIsBoundedAndUrgentActionsGoFirst(t *te
 	if err := s.processRiskNotification(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(kinds) != 1 || strings.Contains(kinds[0], "需人工复核") {
+	if len(kinds) != 1 || strings.Contains(kinds[0], "风险用户") {
 		t.Fatalf("urgent system event was blocked behind a risk digest: %+v", kinds)
 	}
 }

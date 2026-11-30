@@ -129,7 +129,7 @@ async function verifyGeneratedNotificationLink(page, assessmentWrites) {
     assert.ok(record, 'The persisted rule assessment must produce a real local notification')
     assert.equal(record.state, 'preview')
     const links = [...record.text.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)].map(match => new URL(match[1]))
-    const accountLink = links.find(url => url.searchParams.get('view') === 'ai' && url.searchParams.get('user_id') === '157')
+    const accountLink = links.find(url => url.searchParams.get('view') === 'suspects' && url.searchParams.get('user_id') === '157')
     assert.ok(accountLink, 'The real notification must link to the notified account, not a generic risk page')
     assert.equal(accountLink.origin, new URL(baseURL).origin)
     await page.goto(`${baseURL}/risk?view=notifications`)
@@ -137,14 +137,15 @@ async function verifyGeneratedNotificationLink(page, assessmentWrites) {
     await row.getByText('消息与结果', { exact: true }).click()
     const writesBeforeLink = assessmentWrites.length
     await row.locator('a[href*="user_id=157"]').first().click()
-    await page.waitForURL(url => url.pathname === '/risk' && url.searchParams.get('user_id') === '157' && url.searchParams.get('view') === 'ai')
-    await page.getByText('账号分析结果', { exact: true }).waitFor()
-    assert.equal(await page.getByPlaceholder('输入账号 ID', { exact: true }).inputValue(), '157')
+    await page.waitForURL(url => url.pathname === '/risk' && url.searchParams.get('user_id') === '157' && url.searchParams.get('view') === 'suspects')
+    const riskUsers = page.getByRole('region', { name: '风险用户列表', exact: true })
+    await riskUsers.waitFor()
+    await riskUsers.getByRole('button', { name: '封禁账号 157', exact: true }).waitFor()
     assert.equal(assessmentWrites.length, writesBeforeLink, 'Following a generated notification link must not create another assessment')
     const after = await dataFrom(await page.request.get(`${baseURL}/api/risk/notifications/status`))
     assert.equal(after.sent, 0)
     assert.equal(after.delivery_verified, false)
-    console.log('Real generated account notification passed: rule-only assessment, persisted preview, clickable account link, read-only target and no external delivery.')
+    console.log('Real generated account notification passed: persisted preview, separate risk-user page, no automatic assessment, ban or external delivery.')
   } finally {
     const restored = await dataFrom(await page.request.put(`${baseURL}/api/risk/notifications/config`, {
       headers, data: { ...original.config, clear_webhook: true, clear_secret: true },

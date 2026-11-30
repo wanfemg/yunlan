@@ -43,7 +43,7 @@ func TestRiskNotificationEventsLinksLocateAccountsWithoutMisroutingDigests(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	accountLink := "https://admin.example.com/risk?user_id=42&view=ai"
+	accountLink := "https://admin.example.com/risk?user_id=42&view=suspects"
 	if !strings.Contains(message.Text, "[打开风险后台]("+accountLink+")") {
 		t.Fatalf("single-account alert does not locate its account: %s", message.Text)
 	}
@@ -54,12 +54,12 @@ func TestRiskNotificationEventsLinksLocateAccountsWithoutMisroutingDigests(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, link := range []string{accountLink, "https://admin.example.com/risk?user_id=43&view=ai"} {
+	for _, link := range []string{accountLink, "https://admin.example.com/risk?user_id=43&view=suspects"} {
 		if !strings.Contains(message.Text, "]("+link+")") {
 			t.Fatalf("digest account cannot be opened independently: %s", message.Text)
 		}
 	}
-	if !strings.Contains(message.Text, "[打开风险后台](https://admin.example.com/risk?view=ai)") {
+	if !strings.Contains(message.Text, "[打开风险后台](https://admin.example.com/risk?view=suspects)") {
 		t.Fatal("multi-account digest footer incorrectly selects one account")
 	}
 
@@ -94,8 +94,8 @@ func TestRiskNotificationEventsRenderClearBoundedRiskDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message.Title != "[需处置] 示例站点 · 12个账号" ||
-		!strings.Contains(message.Text, "等待人工复核") ||
+	if message.Title != "[风险用户] 示例站点 · 12个账号" ||
+		!strings.Contains(message.Text, "等待管理员处理") ||
 		strings.Count(message.Text, "- 账号 **#") != 10 ||
 		!strings.Contains(message.Text, "其余 2 个账号") ||
 		!strings.Contains(message.Text, "Asia/Shanghai") ||
@@ -257,10 +257,6 @@ func TestRiskNotificationEventsAssessmentPersistenceAndExclusions(t *testing.T) 
 	if event := assessmentRiskNotification(excluded); event.Level != "low" || event.State != "excluded" {
 		t.Fatalf("excluded account could alert as a risk account: %+v", event)
 	}
-	assessment.Review = &riskReviewRecord{Status: "false_positive"}
-	if event := assessmentRiskNotification(assessment); event.Level != "low" {
-		t.Fatal("a reviewed false positive did not reset risk notification state")
-	}
 }
 
 func TestRiskNotificationEventsQueueFailureNeverChangesSuccessfulAction(t *testing.T) {
@@ -356,16 +352,16 @@ func TestRiskNotificationEventsReplayRecoversMissedHookAndClosedSecondUpdates(t 
 	}
 }
 
-func TestRiskNotificationEventsReplayReviewUsesCurrentReviewTime(t *testing.T) {
-	assessment := riskAssessment{
-		ID: "original-assessment", UserID: 101, CreatedAt: 100, WindowStart: 40, WindowEnd: 100,
-		Level: "high", Review: &riskReviewRecord{ID: "review-after-enable", Status: "false_positive", CreatedAt: 200},
+func TestRiskNotificationEventsReplayIgnoresLegacyManualReview(t *testing.T) {
+	assessment := map[string]any{
+		"id": "original-assessment", "user_id": 101, "created_at": 100, "window_start": 40, "window_end": 100,
+		"level": "high", "review": map[string]any{"id": "review-after-enable", "status": "false_positive", "created_at": 200},
 	}
 	payload, _ := json.Marshal(assessment)
 	event, relevant, err := notificationReplayEvent("assessment:", riskNotificationReplayRecord{Payload: payload, UpdatedAt: 200})
-	if err != nil || !relevant || event.Level != "low" || event.OccurredAt != 200 ||
-		event.ID != "assessment-review:review-after-enable" {
-		t.Fatalf("review reset was replayed as stale risk: %+v %v", event, err)
+	if err != nil || !relevant || event.Level != "high" || event.OccurredAt != 100 ||
+		event.ID != "assessment:original-assessment" {
+		t.Fatalf("retired manual review changed the source assessment: %+v %v", event, err)
 	}
 }
 
@@ -395,7 +391,7 @@ func TestRiskNotificationEventsReplayHonorsKeysetBatchAndDoesNotSendInDemo(t *te
 
 func TestRiskNotificationEventsConsoleLinksUseSupportedViews(t *testing.T) {
 	tests := map[string][]string{
-		"assessment":    {"view=ai", "user_id=101"},
+		"assessment":    {"view=suspects", "user_id=101"},
 		"scan_complete": {"view=ai", "review=jobs"},
 		"action":        {"view=actions", "ban_view=history"},
 		"system_fault":  {"view=notifications"},

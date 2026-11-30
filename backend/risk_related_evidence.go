@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,8 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// These rules enrich the manual review queue. They never grant automatic
-// execution, which remains tied to the existing token/rate/baseline rule.
+// These rules add detection evidence. Account actions are always manual.
 type riskReviewRules struct {
 	RelatedAccountsEnabled    bool    `json:"related_accounts_enabled"`
 	RelatedAccountMinUsers    int     `json:"related_account_min_users"`
@@ -441,9 +438,7 @@ func finalizeRiskAssessment(assessment *riskAssessment) {
 	} else if assessment.Score >= 30 {
 		assessment.Level, assessment.ProposedAction = "medium", "review"
 	}
-	if assessment.AutoEligible {
-		assessment.ProposedAction = "ban"
-	}
+	assessment.AutoEligible = false
 	if assessment.Whitelisted {
 		assessment.AutoEligible, assessment.ProposedAction = false, "observe"
 	}
@@ -453,9 +448,6 @@ func finalizeRiskAssessment(assessment *riskAssessment) {
 func riskAssessmentDisposition(assessment *riskAssessment) string {
 	if assessment.Whitelisted {
 		return "excluded"
-	}
-	if assessment.AutoEligible {
-		return "action_required"
 	}
 	if riskAssessmentMultiAccountSuspected(*assessment) || len(assessment.Findings) > 0 ||
 		assessment.ProposedAction == "review" {
@@ -496,53 +488,4 @@ func riskAssessmentCategories(assessment *riskAssessment) []string {
 func riskFinalizeDisposition(assessment *riskAssessment) {
 	assessment.Disposition = riskAssessmentDisposition(assessment)
 	assessment.Categories = riskAssessmentCategories(assessment)
-}
-
-type riskReviewRecord struct {
-	ID                string `json:"id"`
-	UserID            int64  `json:"user_id"`
-	AssessmentID      string `json:"assessment_id"`
-	Status            string `json:"status"`
-	Reason            string `json:"reason"`
-	Operator          string `json:"operator"`
-	RuleVersion       int64  `json:"rule_version"`
-	DetectionRevision int    `json:"detection_revision"`
-	RulesFingerprint  string `json:"rules_fingerprint,omitempty"`
-	CreatedAt         int64  `json:"created_at"`
-}
-
-func (store *riskControlStore) userReview(ctx context.Context, id int64) (*riskReviewRecord, error) {
-	var record riskReviewRecord
-	found, err := store.get(ctx, "review:user:"+strconv.FormatInt(id, 10), &record)
-	if err != nil || !found {
-		return nil, err
-	}
-	return &record, nil
-}
-
-// Read-only analyses show the most recent review as context. An assessment's
-// own review is preserved on the assessment even after later reviews exist.
-func (s *dashboardService) attachRiskReview(ctx context.Context, assessment *riskAssessment) error {
-	review, err := s.riskModule().userReview(ctx, assessment.UserID)
-	if err != nil {
-		return err
-	}
-	assessment.LatestReview = review
-	return nil
-}
-
-// Keep history listing bounded and avoid dropping the distinction between the
-// reviewed assessment and later evidence for the same account.
-func riskAssessmentReviewRejected(payload json.RawMessage) bool {
-	var record struct {
-		ID                string            `json:"id"`
-		RuleVersion       int64             `json:"rule_version"`
-		DetectionRevision int               `json:"detection_revision"`
-		RulesFingerprint  string            `json:"rules_fingerprint"`
-		Review            *riskReviewRecord `json:"review"`
-	}
-	return json.Unmarshal(payload, &record) == nil && record.Review != nil &&
-		record.Review.Status == "false_positive" && (record.Review.AssessmentID == record.ID ||
-		record.RulesFingerprint != "" && record.Review.RulesFingerprint == record.RulesFingerprint &&
-			record.Review.RuleVersion == record.RuleVersion && record.Review.DetectionRevision == record.DetectionRevision)
 }

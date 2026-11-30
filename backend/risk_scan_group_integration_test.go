@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestRiskScanGroupRetryPreservesVerifiedMemberAction(t *testing.T) {
+func TestRiskScanGroupRetryPreservesMemberResultWithoutPunishment(t *testing.T) {
 	service := riskTestService()
 	config, ids, _ := seedRiskScanAccounts(t, service, 2)
 	config.AutoExecute, config.DryRun = true, false
@@ -126,9 +126,9 @@ func TestRiskScanGroupRetryPreservesVerifiedMemberAction(t *testing.T) {
 	stateMu.Lock()
 	before, firstWrites, secondWrites := states[101], writes[101], writes[102]
 	stateMu.Unlock()
-	if firstJob.State != "failed" || firstJob.AIFailed != 1 || firstJob.Banned != 1 ||
-		!firstProgress.ActionDone || !firstProgress.Banned || before.Status != 2 || before.AuthVersion != 2 ||
-		firstWrites != 1 || secondWrites != 0 {
+	if firstJob.State != "failed" || firstJob.AIFailed != 1 || firstJob.Banned != 0 ||
+		!firstProgress.ActionDone || firstProgress.Banned || before.Status != 1 || before.AuthVersion != 1 ||
+		firstWrites != 0 || secondWrites != 0 {
 		t.Fatalf("partial group did not preserve valid member: job=%+v user=%+v state=%+v writes=%d/%d",
 			firstJob, firstProgress, before, firstWrites, secondWrites)
 	}
@@ -142,8 +142,8 @@ func TestRiskScanGroupRetryPreservesVerifiedMemberAction(t *testing.T) {
 	stateMu.Lock()
 	after, firstWrites, secondWrites := states[101], writes[101], writes[102]
 	stateMu.Unlock()
-	if requests.Load() != 2 || retryCalls != 8 || finished.State != "complete" || finished.Banned != 2 ||
-		firstWrites != 1 || secondWrites != 1 || after != before || !afterProgress.ActionDone || !afterProgress.Banned {
+	if requests.Load() != 2 || retryCalls != 8 || finished.State != "complete" || finished.Banned != 0 ||
+		firstWrites != 0 || secondWrites != 0 || after != before || !afterProgress.ActionDone || afterProgress.Banned {
 		t.Fatalf("group retry repeated a successful account/action: requests=%d retry calls=%d job=%+v progress=%+v before=%+v after=%+v writes=%d/%d",
 			requests.Load(), retryCalls, finished, afterProgress, before, after, firstWrites, secondWrites)
 	}

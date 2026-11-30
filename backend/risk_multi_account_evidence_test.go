@@ -216,28 +216,24 @@ func TestRiskMultiAccountChangedPeerEvidenceReopensFalsePositiveReview(t *testin
 		return prepared, assessment
 	}
 	initial, _ := prepare(events)
-	review := riskReviewRecord{
-		ID: "historical-multi-account-review", UserID: 1, AssessmentID: "earlier-assessment",
-		Status: "false_positive", Reason: "verified shared gateway",
-		RuleVersion: config.Version, DetectionRevision: riskDetectionRevision,
-		RulesFingerprint: initial.RulesFingerprints[1],
+	review := map[string]any{
+		"id": "historical-multi-account-review", "user_id": 1, "assessment_id": "earlier-assessment",
+		"status": "false_positive", "rules_fingerprint": initial.RulesFingerprints[1],
 	}
 	if err := service.risk.put(context.Background(), "review:user:1", review); err != nil {
 		t.Fatal(err)
 	}
-	unchanged, reviewed := prepare(events)
-	if reviewed.Review == nil || reviewed.Review.Status != "false_positive" ||
-		unchanged.MultiAccountFingerprints[1] != initial.MultiAccountFingerprints[1] ||
-		unchanged.Fingerprints[1] == initial.Fingerprints[1] {
-		t.Fatal("same-evidence review was lost or changed the underlying multi-account relationship fingerprint")
+	unchanged, _ := prepare(events)
+	if unchanged.MultiAccountFingerprints[1] != initial.MultiAccountFingerprints[1] ||
+		unchanged.Fingerprints[1] != initial.Fingerprints[1] {
+		t.Fatal("retired manual feedback changed detection evidence fingerprints")
 	}
 	changed := append(append([]networkEvent(nil), events...),
 		matrixTestEvent("new-peer-activity", networkSourceCall, 2, end-86400, "8.8.8.8", 2))
-	newEvidence, reopened := prepare(changed)
-	if reopened.Review != nil || reopened.LatestReview == nil || reopened.LatestReview.Status != "false_positive" ||
-		newEvidence.RulesFingerprints[1] == initial.RulesFingerprints[1] ||
+	newEvidence, _ := prepare(changed)
+	if newEvidence.RulesFingerprints[1] == initial.RulesFingerprints[1] ||
 		newEvidence.MultiAccountFingerprints[1] == initial.MultiAccountFingerprints[1] {
-		t.Fatal("new peer evidence remained exempted by an old false-positive review")
+		t.Fatal("new peer evidence failed to invalidate detection evidence")
 	}
 }
 

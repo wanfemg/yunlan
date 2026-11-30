@@ -492,7 +492,7 @@ func TestRiskScanPolicyChangeCancelsInFlightResult(t *testing.T) {
 	}
 }
 
-func TestRiskScanRecoversVerifiedActionBeforeUserCheckpoint(t *testing.T) {
+func TestRiskScanResumesLegacyPendingActionWithoutStatusMutation(t *testing.T) {
 	service := riskTestService()
 	config, ids, _ := seedRiskScanAccounts(t, service, 1)
 	_, writes := riskTestUser(service, 1)
@@ -512,8 +512,10 @@ func TestRiskScanRecoversVerifiedActionBeforeUserCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	user.ActionDone, user.Banned = false, false
+	user.RuleAutoEligible, user.RuleAction = true, "ban"
 	job = riskScanReadJob(t, service, job.ID)
 	job.State = "pending"
+	job.Config.AutoExecute, job.Config.DryRun = true, false
 	if err := service.risk.putMany(t.Context(), map[string]any{"job:" + job.ID: job, riskScanUserKey(job.ID, 101): user}); err != nil {
 		t.Fatal(err)
 	}
@@ -521,8 +523,8 @@ func TestRiskScanRecoversVerifiedActionBeforeUserCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored := riskScanReadJob(t, service, job.ID)
-	if stored.State != "complete" || stored.Banned != 1 || *writes != 1 {
-		t.Fatalf("verified own action prevented safe recovery or executed again: job=%+v writes=%d", stored, *writes)
+	if stored.State != "complete" || stored.Banned != 0 || *writes != 0 {
+		t.Fatalf("legacy pending action changed account status: job=%+v writes=%d", stored, *writes)
 	}
 }
 

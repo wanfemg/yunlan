@@ -40,7 +40,6 @@ func riskAIExecutionItem(id string, userID int64) riskAIReviewItem {
 			RelatedEvidence: []riskRelatedEvidence{{Type: "shared_token", Source: "api_call", Strength: "strong",
 				Key: "fixture-secret", UserIDs: []int64{userID, 985627}, TotalUsers: 2,
 				Description: "raw 203.0.113.29 alice@example.test"}},
-			Review: &riskReviewRecord{Status: "watch", Reason: "alice@example.test fixture-secret", Operator: "private-operator"},
 		}},
 	}
 }
@@ -675,7 +674,7 @@ func TestRiskAIExecutionRejectsAmbiguousInputItemOwnership(t *testing.T) {
 	}
 }
 
-func TestRiskAIExecutionPartitionsCacheByProviderPolicyReviewAndReadFloor(t *testing.T) {
+func TestRiskAIExecutionPartitionsCacheByProviderPolicyAndReadFloor(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -695,9 +694,6 @@ func TestRiskAIExecutionPartitionsCacheByProviderPolicyReviewAndReadFloor(t *tes
 			config.AI.BaseURL += "/another-provider"
 		}},
 		{"policy", func(_ *dashboardService, config *riskConfig, _ *riskAIReviewItem) { config.Version++ }},
-		{"review", func(_ *dashboardService, _ *riskConfig, item *riskAIReviewItem) {
-			item.Assessments[0].Review.Status = "confirmed"
-		}},
 		{"read-floor", func(service *dashboardService, _ *riskConfig, _ *riskAIReviewItem) { service.logReadFloor.Store(150) }},
 		{"coverage", func(_ *dashboardService, _ *riskConfig, item *riskAIReviewItem) {
 			item.Assessments[0].HistoryComplete = false

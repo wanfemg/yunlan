@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -29,7 +28,6 @@ type riskGlobalFailureContext struct {
 
 type riskPreparedScanEvidence struct {
 	Users                       map[int64]riskUserState
-	Reviews                     map[int64]*riskReviewRecord
 	Fingerprints                map[int64]string
 	RulesFingerprints           map[int64]string
 	MultiAccountFingerprints    map[int64]string
@@ -246,69 +244,6 @@ func (store *riskControlStore) scanUserStates(ctx context.Context, ids []int64) 
 	return result, known, nil
 }
 
-func (store *riskControlStore) scanUserReviews(ctx context.Context, ids []int64) (map[int64]*riskReviewRecord, error) {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	if err := store.ensure(ctx); err != nil {
-		return nil, err
-	}
-	payloads := make(map[string]json.RawMessage, len(ids))
-	if store.service.config.Mode == "demo" {
-		store.mu.Lock()
-		for _, id := range ids {
-			key := "review:user:" + strconv.FormatInt(id, 10)
-			if payload := store.docs[key]; payload != nil {
-				payloads[key] = append(json.RawMessage(nil), payload...)
-			}
-		}
-		store.mu.Unlock()
-	} else {
-		for offset := 0; offset < len(ids); offset += 200 {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			batch := ids[offset:min(offset+200, len(ids))]
-			args := make([]any, len(batch))
-			for index, id := range batch {
-				args[index] = "review:user:" + strconv.FormatInt(id, 10)
-			}
-			rows, err := store.service.management.query(ctx,
-				"SELECT state_key,payload FROM siteadmin_risk_state WHERE state_key IN ("+
-					strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")+")", args...)
-			if err != nil {
-				return nil, riskFailure(http.StatusServiceUnavailable, "risk review records are unavailable")
-			}
-			for rows.Next() {
-				var key string
-				var payload []byte
-				if err := rows.Scan(&key, &payload); err != nil {
-					_ = rows.Close()
-					return nil, riskFailure(http.StatusServiceUnavailable, "risk review records are unavailable")
-				}
-				payloads[key] = payload
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-				return nil, riskFailure(http.StatusServiceUnavailable, "risk review records are unavailable")
-			}
-		}
-	}
-	result := make(map[int64]*riskReviewRecord, len(payloads))
-	for _, id := range ids {
-		payload := payloads["review:user:"+strconv.FormatInt(id, 10)]
-		if payload == nil {
-			continue
-		}
-		var review riskReviewRecord
-		if json.Unmarshal(payload, &review) != nil || review.UserID != id ||
-			(review.Status != "pending" && review.Status != "confirmed" &&
-				review.Status != "false_positive" && review.Status != "watching") {
-			return nil, riskFailure(http.StatusServiceUnavailable, "risk review record is invalid")
-		}
-		result[id] = &review
-	}
-	return result, nil
-}
-
 func (s *dashboardService) prepareRiskScanEvidence(
 	ctx context.Context, config riskConfig, ids []int64, end int64, snapshot *riskEventSnapshot,
 ) (*riskPreparedScanEvidence, error) {
@@ -349,10 +284,6 @@ func (s *dashboardService) prepareRiskScanEvidence(
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := s.riskModule().scanUserReviews(ctx, selected)
-	if err != nil {
-		return nil, err
-	}
 	complete, err := snapshot.historyCompleteFor(ctx, s.network, start-(end-start))
 	if err != nil {
 		return nil, err
@@ -381,7 +312,7 @@ func (s *dashboardService) prepareRiskScanEvidence(
 	}
 	related := relationIndex(start, end)
 	prepared := &riskPreparedScanEvidence{
-		Users: users, Reviews: reviews, Fingerprints: make(map[int64]string, len(users)),
+		Users: users, Fingerprints: make(map[int64]string, len(users)),
 		RulesFingerprints:        make(map[int64]string, len(users)),
 		MultiAccountFingerprints: make(map[int64]string, len(users)), Groups: [][]int64{},
 		key: key, start: start, end: end, related: related, historyComplete: complete,
@@ -479,10 +410,7 @@ func (s *dashboardService) prepareRiskScanEvidence(
 		prepared.RulesFingerprints[id] = base
 		prepared.MultiAccountFingerprints[id] = riskMultiAccountUserFingerprint(config, prepared.multiAccountRelated,
 			id, floor, prepared.multiAccountHistoryComplete)
-		prepared.Fingerprints[id] = riskEvidenceDigest(struct {
-			Rules  string
-			Review *riskReviewRecord
-		}{base, reviews[id]})
+		prepared.Fingerprints[id] = base
 	}
 	snapshot.mu.Lock()
 	snapshot.prepared = prepared
@@ -501,7 +429,6 @@ func (s *dashboardService) enrichRiskPreparedAssessment(
 	}
 	assessment.EvidenceFingerprint = prepared.Fingerprints[assessment.UserID]
 	assessment.RulesFingerprint = prepared.RulesFingerprints[assessment.UserID]
-	assessment.LatestReview = prepared.Reviews[assessment.UserID]
 	assessment.MultiAccountWindowStart, assessment.MultiAccountWindowEnd = 0, 0
 	assessment.MultiAccountWindowSeconds = 0
 	assessment.MultiAccountHistoryComplete = false
@@ -528,13 +455,6 @@ func (s *dashboardService) enrichRiskPreparedAssessment(
 			assessment.DataNotes = append(assessment.DataNotes,
 				"多号关联证据优先展示登录时间与客户端组合，最多 10 组、每组 20 个账号；扫描分组和证据指纹仍覆盖全部直接关系。")
 		}
-	}
-	assessment.Review = nil
-	if review := assessment.LatestReview; review != nil && review.RuleVersion == config.Version &&
-		review.DetectionRevision == riskDetectionRevision &&
-		(review.RulesFingerprint != "" && review.RulesFingerprint == assessment.RulesFingerprint ||
-			assessment.ID != "" && review.AssessmentID == assessment.ID) {
-		assessment.Review = review
 	}
 	contexts := prepared.globalFailures[assessment.UserID]
 	assessment.GlobalFailures = append([]riskGlobalFailureContext{}, contexts[:min(20, len(contexts))]...)

@@ -220,7 +220,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
 
   const name = draft.site_name.trim() || '云岚站长后台'
   const previews: Record<string, { title: string; text: string }> = {
-    risk: { title: `[需人工复核] ${name} · 3个账号`, text: '结论：发现 3 个需复核账号，等待人工复核\n命中：调用突增、令牌多出口\n\n账号 #102 · 需人工复核 · 2项证据\n账号 #118 · 需人工复核 · 3项证据\n账号 #126 · 需人工复核 · 2项证据\n\n处置：尚未封禁\n时间：2026-11-29 10:30 · Asia/Shanghai\n查看：风控中心 / 可疑用户' },
+    risk: { title: `[风险用户] ${name} · 3个账号`, text: '结论：检测发现 3 个风险账号\n命中：一人多号、调用异常\n\n账号 #102 · 一人多号 · 2项证据\n账号 #118 · 调用异常 · 3项证据\n账号 #126 · 一人多号 · 2项证据\n\n状态：尚未封禁\n时间：2026-12-01 10:30 · Asia/Shanghai\n查看：风控中心 / 风险用户' },
     action: { title: `[封禁已验证] ${name} · 账号 #102`, text: '结果：上游账号状态已核实为禁用\n来源：组合规则处置\n\n账号：#102\n操作：封禁\n核对：已完成\n\n时间：2026-11-29 10:35 · Asia/Shanghai\n查看：风控中心 / 处置记录' },
     fault: { title: `[检测异常] ${name} · AI审核暂不可用`, text: '状态：本次 AI 审核未通过，等待核查\n影响：保留规则结果，本次自动处置受阻\n\n异常：模型响应未通过验证\n处理：检查模型连接与检测记录\n\n时间：2026-11-29 10:40 · Asia/Shanghai\n查看：风控中心 / 扫描批次' },
   }
@@ -229,7 +229,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
 
   return <section className="min-w-0 space-y-5" aria-label="钉钉风险通知">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0"><h2 className="flex items-center gap-2 text-lg font-semibold"><Bell className="h-5 w-5" />钉钉风险通知</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">风险复核、账号处置与检测异常独立通知，不影响圈钱中心的订单消息。</p></div>
+      <div className="min-w-0"><h2 className="flex items-center gap-2 text-lg font-semibold"><Bell className="h-5 w-5" />钉钉风险通知</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">风险用户、账号处置与检测异常</p></div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="icon" variant="outline" className="h-9 w-9" title="刷新通知状态" aria-label="刷新通知状态" disabled={UI_PREVIEW_ONLY || loading || !!busy} onClick={() => void refresh()}><RefreshCw className={`h-4 w-4${busy === 'refresh' ? ' animate-spin' : ''}`} /></Button>
         <Button type="button" size="sm" variant="outline" disabled={disabled || dirty || !configured && !demo} onClick={() => void test()}>{busy === 'test' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}{demo ? '生成测试预览' : '发送测试通知'}</Button>
@@ -257,7 +257,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
           <h3 className="flex items-center gap-2 text-base font-semibold"><ShieldAlert className="h-4 w-4 text-muted-foreground" />通知范围</h3>
           <div className="space-y-4">
             <div className="divide-y">{eventOptions.map(item => <label key={item.key} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"><input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-primary" checked={draft[item.key]} onChange={event => change(item.key, event.target.checked)} /><span className="min-w-0 text-sm font-medium">{item.label}<small className="mt-1 block text-xs font-normal leading-5 text-muted-foreground">{item.detail}</small></span></label>)}</div>
-            <div className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2"><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>最低提醒级别</span><Select aria-label="最低提醒级别" value={draft.minimum_level} onChange={event => change('minimum_level', event.target.value as 'medium' | 'high')}><option value="medium">需复核及以上</option><option value="high">仅需处置</option></Select></label><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>重复风险提醒间隔（分钟）</span><Input type="number" min={1} max={1440} step={1} value={draft.cooldown_minutes} onChange={event => change('cooldown_minutes', Number(event.target.value))} /></label></div>
+            <div className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2"><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>风险通知范围</span><Select aria-label="风险通知范围" value={draft.minimum_level} onChange={event => change('minimum_level', event.target.value as 'medium' | 'high')}><option value="medium">全部风险用户</option><option value="high">仅关键组合规则</option></Select></label><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>重复提醒间隔（分钟）</span><Input type="number" min={1} max={1440} step={1} value={draft.cooldown_minutes} onChange={event => change('cooldown_minutes', Number(event.target.value))} /></label></div>
             <p className="text-xs leading-5 text-muted-foreground">相同风险聚合去重，风险升级仍提醒。通知意见不等于封禁，已验证处置单独标注。</p>
           </div>
         </section>
@@ -275,7 +275,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
           {status?.last_error && <p className="break-words border-t pt-3 text-xs leading-5 text-amber-700 dark:text-amber-400">{status.last_error}</p>}
         </section>
         <section className="min-w-0 space-y-3" aria-label="消息样式预览">
-          <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-semibold">消息预览<Badge variant="outline" className="ml-2">示例</Badge></h3><Select aria-label="消息预览类型" value={previewKind} onChange={event => setPreviewKind(event.target.value)} className="max-w-48"><option value="risk">风险待复核</option><option value="action">处置已验证</option><option value="fault">检测异常</option></Select></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-semibold">消息预览<Badge variant="outline" className="ml-2">示例</Badge></h3><Select aria-label="消息预览类型" value={previewKind} onChange={event => setPreviewKind(event.target.value)} className="max-w-48"><option value="risk">风险用户</option><option value="action">处置已验证</option><option value="fault">检测异常</option></Select></div>
           <MessagePreview title={preview.title} text={preview.text} label="通知模板示例" />
         </section>
         {testResult?.preview && <section className="space-y-3" aria-label="测试通知预览"><h3 className="text-sm font-semibold">本次测试预览<Badge variant="outline" className="ml-2">未外发</Badge></h3><MessagePreview title={testResult.title} text={testResult.text} label="已生成的测试消息" /></section>}

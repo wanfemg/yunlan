@@ -24,10 +24,11 @@ type riskRemarkSync struct {
 func (s *dashboardService) prepareRiskBanRemark(ctx context.Context, userID int64, note string) (*riskRemarkSync, error) {
 	user, err := s.readManagedUserRemark(ctx, userID)
 	if err != nil {
-		return nil, err
+		return &riskRemarkSync{State: "blocked", Error: publicRemarkError(err)}, nil
 	}
 	if !user.RemarkSupported {
-		return nil, riskFailure(http.StatusConflict, "当前 NewAPI 数据库没有用户备注字段，未执行封禁；清空追加备注后可单独封禁。")
+		return &riskRemarkSync{State: "blocked", Before: user.Remark, After: user.Remark,
+			Error: "当前 NewAPI 数据库没有用户备注字段，检测说明已保存在操作记录，未修改原备注。"}, nil
 	}
 	remark := user.Remark
 	if remark != "" && !strings.HasSuffix(remark, "\n") {
@@ -35,7 +36,8 @@ func (s *dashboardService) prepareRiskBanRemark(ctx context.Context, userID int6
 	}
 	remark += note
 	if !utf8.ValidString(remark) || utf8.RuneCountInString(remark) > managedUserRemarkLimit {
-		return nil, riskFailure(http.StatusBadRequest, "原备注与追加内容合计超过 NewAPI 的 255 字限制，未执行封禁；请缩短追加内容或先编辑用户备注。")
+		return &riskRemarkSync{State: "blocked", Before: user.Remark, After: user.Remark,
+			Error: "原备注与检测说明合计超过 NewAPI 的 255 字限制，已保留原备注；完整检测说明保存在操作记录。"}, nil
 	}
 	return &riskRemarkSync{State: "pending", Before: user.Remark, After: remark}, nil
 }
@@ -57,7 +59,7 @@ func publicRemarkError(err error) string {
 // without ever appending the same text twice.
 func (s *dashboardService) syncRiskActionRemark(ctx context.Context, record *riskAction) {
 	sync := record.RemarkSync
-	if record.Action != "ban" || sync == nil || sync.State == "synced" {
+	if record.Action != "ban" || sync == nil || sync.State == "synced" || sync.State == "blocked" {
 		return
 	}
 	sync.State, sync.Error = "failed", ""
@@ -104,7 +106,7 @@ func riskRemarkAuditEvent(record riskAction) string {
 }
 
 func (s *dashboardService) replayRiskRemark(ctx context.Context, record riskAction) (map[string]any, error) {
-	if record.Action != "ban" || record.RemarkSync == nil || record.RemarkSync.State == "synced" ||
+	if record.Action != "ban" || record.RemarkSync == nil || record.RemarkSync.State == "synced" || record.RemarkSync.State == "blocked" ||
 		record.State == "released" {
 		return riskActionResult(record, true), nil
 	}

@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const riskAISchemaVersion = "account-review-v4"
+const riskAISchemaVersion = "account-review-v5"
 
 var errRiskAIInputBudget = errors.New("AI review item exceeds the input budget")
 
@@ -152,7 +152,6 @@ type riskAIAccountInput struct {
 	GlobalFailures                []riskGlobalFailureContext        `json:"global_failures"`
 	HistoryComplete               bool                              `json:"history_complete"`
 	WindowSeconds                 int64                             `json:"window_seconds"`
-	ReviewStatus                  string                            `json:"review_status,omitempty"`
 	CallExitCount                 int                               `json:"call_exit_count"`
 	LoginExitCount                int                               `json:"login_exit_count"`
 }
@@ -355,15 +354,6 @@ func riskAIBoundedAccount(assessment riskAssessment) riskAIAccountInput {
 			global[index].Kind = "other"
 		}
 	}
-	reviewStatus := ""
-	if assessment.Review != nil {
-		switch assessment.Review.Status {
-		case "pending", "confirmed", "false_positive", "watching":
-			reviewStatus = assessment.Review.Status
-		default:
-			reviewStatus = "unknown"
-		}
-	}
 	multiWindow := assessment.MultiAccountWindowSeconds
 	if multiWindow <= 0 {
 		multiWindow = max(0, assessment.MultiAccountWindowEnd-assessment.MultiAccountWindowStart)
@@ -379,7 +369,6 @@ func riskAIBoundedAccount(assessment riskAssessment) riskAIAccountInput {
 		GlobalFailures:                global,
 		HistoryComplete:               assessment.HistoryComplete,
 		WindowSeconds:                 max(0, assessment.WindowEnd-assessment.WindowStart),
-		ReviewStatus:                  reviewStatus,
 		CallExitCount:                 len(assessment.Features.CallIPs), LoginExitCount: len(assessment.Features.LoginIPs),
 	}
 }
@@ -401,7 +390,7 @@ func (s *dashboardService) prepareRiskAIItem(config riskConfig, item riskAIRevie
 		}
 		accounts = append(accounts, riskAIBoundedAccount(assessment))
 		members = append(members, assessment.UserID)
-		reviews = append(reviews, []any{assessment.RuleVersion, assessment.DetectionRevision, assessment.Whitelisted, assessment.Review, assessment.LatestReview})
+		reviews = append(reviews, []any{assessment.RuleVersion, assessment.DetectionRevision, assessment.Whitelisted})
 		privateEvidence, err := json.Marshal([]any{
 			assessment.Features, assessment.Findings, assessment.RelatedEvidence, assessment.GlobalFailures,
 			assessment.HistoryComplete, assessment.RelatedEvidenceTruncated, assessment.ModelFailuresTruncated,

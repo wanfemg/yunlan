@@ -719,7 +719,7 @@ func (s *dashboardService) processRiskNotification(ctx context.Context) error {
 				record.Events = events
 				if len(events) == 0 {
 					record.State, record.UpdatedAt, record.NextAttemptAt = "skipped", now, 0
-					record.LastError = "最新评估、复核或检测配置已变化，未发送旧提醒。"
+					record.LastError = "最新评估或检测配置已变化，未发送旧提醒。"
 					updates[riskNotificationPrefix+record.ID] = record
 					if err := store.putMany(ctx, updates); err != nil {
 						return err

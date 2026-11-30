@@ -14,7 +14,7 @@ const browser = await chromium.launch({
 })
 const end = Math.floor(Date.now() / 1000) - 5
 const start = end - 86400
-const user = { id: 101, username: 'matrix-user', display_name: '矩阵账号', group: 'default' }
+const user = { id: 101, username: 'matrix-user', display_name: '矩阵账号', group: 'default', role: 1, status: 1 }
 const evidence = {
   type: 'shared_login_ip', strength: 'low', key: '8.8.8.8', source: 'login',
   description: '共享公网登录出口仅供人工复核。', events: 4, users: 2,

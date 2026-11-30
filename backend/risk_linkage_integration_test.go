@@ -281,7 +281,7 @@ func TestRiskLinkageCurrentHighReplacesOnlyWithdrawnUndeliveredAssessment(t *tes
 			h.now += 46
 			if scenario.delivered {
 				h.noDispatch()
-			} else if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[需处置]") {
+			} else if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[风险用户]") {
 				t.Fatalf("current valid high-risk assessment was not delivered: %s", message.Markdown.Title)
 			}
 		})
@@ -309,8 +309,8 @@ func TestRiskLinkageLatestSeverityUsesCurrentNotificationThreshold(t *testing.T)
 			h.assess("medium")
 			if minimum == "high" {
 				h.noDispatch()
-			} else if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[需人工复核]") ||
-				strings.Contains(message.Markdown.Text, "需处置") {
+			} else if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[风险用户]") ||
+				strings.Contains(message.Markdown.Text, "人工复核") {
 				t.Fatalf("robot received obsolete high severity after latest medium assessment: %+v", message.Markdown)
 			}
 		})

@@ -76,10 +76,6 @@ func (s *dashboardService) enrichRiskMatrixAIReviews(ctx context.Context, data *
 			}
 		}
 	}
-	reviews, err := store.scanUserReviews(ctx, ids)
-	if err != nil {
-		return err
-	}
 	assessments := make(map[int64]riskAssessment, len(ids))
 	oldest := data.WindowStart
 	for _, id := range ids {
@@ -144,12 +140,7 @@ func (s *dashboardService) enrichRiskMatrixAIReviews(ctx context.Context, data *
 					current := riskMultiAccountUserFingerprint(reviewConfig, indexes[window], id, s.logReadStart(), coverage[window])
 					if current != "" && current == assessment.MultiAccountFingerprint && assessment.MultiAccountWindowEnd <= data.WindowEnd {
 						status.AssessmentID, status.AssessedAt = assessment.ID, records[id].savedAt
-						review := reviews[id]
 						switch {
-						case review != nil && review.Status == "false_positive" &&
-							review.RuleVersion == config.Version && review.DetectionRevision == riskDetectionRevision &&
-							(review.AssessmentID == assessment.ID || review.RulesFingerprint != "" && review.RulesFingerprint == assessment.RulesFingerprint):
-							status.Status, status.Reason = "excluded", "当前证据已人工标记为误报。"
 						case assessment.AI.Status == "assessed" && assessment.AI.RiskLevel != "unknown" &&
 							assessment.AI.MultiAccount != nil && riskAICachedMultiAccountValid(assessment.AI.MultiAccount, assessment):
 							status.Status, status.Verdict = "reviewed", assessment.AI.MultiAccount.Verdict

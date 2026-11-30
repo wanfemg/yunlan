@@ -4,7 +4,7 @@ import {
   Activity, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Eye, Filter, History, Loader2,
   RefreshCw, Search, ShieldBan, ShieldCheck, Trash2, UserCheck, UserX, Users, X,
 } from 'lucide-react'
-import { actionKey, ApiError, downloadCSV, requestJSON, UI_PREVIEW_ONLY } from './api'
+import { actionKey, ApiError, downloadCSV, getAuthRevision, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { AdminDialog, Notice } from './ModuleUI'
 import { StatCard } from './components/StatCard'
 import { Badge } from './components/ui/badge'
@@ -21,6 +21,7 @@ import UserRiskAnalysisPanel from './UserRiskAnalysisPanel'
 import UserCheckinPanel from './UserCheckinPanel'
 import UserBanControl from './UserBanControl'
 import type { UserBanOutcome } from './UserBanControl'
+import BanConfirmDialog from './BanConfirmDialog'
 import './user-management.css'
 
 type CallActivity = {
@@ -108,7 +109,7 @@ type Filters = {
   sort: string
   order: string
 }
-type ActionTarget = { user: UserRecord; action: 'ban' | 'unban' | 'soft-delete' | 'hard-delete' }
+type ActionTarget = { user: UserRecord; action: 'unban' | 'soft-delete' | 'hard-delete' }
 
 const activityNames: Record<string, string> = {
   daily: '日活跃', weekly: '周内调用', monthly: '月内调用', silent: '沉默',
@@ -217,8 +218,8 @@ export default function UserManagement({
   const [detailRefresh, setDetailRefresh] = useState(0)
   const [detailBanOutcome, setDetailBanOutcome] = useState<UserBanOutcome | null>(null)
   const [target, setTarget] = useState<ActionTarget | null>(null)
+  const [banTarget, setBanTarget] = useState<{ user: UserRecord; scope: string } | null>(null)
   const [reason, setReason] = useState('')
-  const [banNote, setBanNote] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [actionError, setActionError] = useState('')
   const [softDeleted, setSoftDeleted] = useState<SoftDeletedData | null>(null)
@@ -236,8 +237,13 @@ export default function UserManagement({
   const [lifecycleData, setLifecycleData] = useState<LifecyclePage | null>(null)
   const [lifecycleLoading, setLifecycleLoading] = useState(false)
   const [lifecycleError, setLifecycleError] = useState('')
-  const actionAttempt = useRef<{ key: string; reason: string; note: string } | null>(null)
-  const directBanAttempt = useRef<{ id: number; key: string } | null>(null)
+  const actionAttempt = useRef<{ key: string; reason: string } | null>(null)
+  const directBanAttempt = useRef<{ id: number; key: string; scope: string } | null>(null)
+  const banRequest = useRef<AbortController | null>(null)
+  const authRevision = getAuthRevision()
+  const banScope = JSON.stringify([tokenVersion, sessionStorage.getItem('siteadmin-token'), authRevision])
+  const currentBanScope = useRef(banScope)
+  currentBanScope.current = banScope
   const actingRef = useRef(false)
   const purgeAttempt = useRef<{ key: string; reason: string } | null>(null)
   const listRequest = useRef(0)
@@ -335,7 +341,6 @@ export default function UserManagement({
     setSelected(null)
     setTarget(null)
     setReason('')
-    setBanNote('')
     actionAttempt.current = null
     purgeAttempt.current = null
     setPurgeOpen(false)
@@ -345,6 +350,19 @@ export default function UserManagement({
     setSuccess('')
     setActionWarning('')
   }, [tokenVersion])
+
+  useEffect(() => {
+    setBanTarget(null)
+    setActing(false)
+    actingRef.current = false
+    directBanAttempt.current = null
+    banRequest.current?.abort()
+    banRequest.current = null
+    return () => {
+      banRequest.current?.abort()
+      banRequest.current = null
+    }
+  }, [banScope])
 
   const visibleData = UI_PREVIEW_ONLY ? null : data
   const result = visibleData ?? emptyData
@@ -385,11 +403,10 @@ export default function UserManagement({
     }
   }
 
-  function openAction(user: UserRecord, action: 'ban' | 'unban' | 'soft-delete' | 'hard-delete') {
+  function openAction(user: UserRecord, action: ActionTarget['action']) {
     if (UI_PREVIEW_ONLY) return
     setTarget({ user, action })
     setReason('')
-    setBanNote('')
     setDeleteConfirm('')
     setActionError('')
     actionAttempt.current = null
@@ -397,11 +414,23 @@ export default function UserManagement({
     setActionWarning('')
   }
 
-  async function directBan(user: UserRecord) {
-    if (UI_PREVIEW_ONLY || actingRef.current || user.role >= 10 || user.status !== 1) return
-    if (!directBanAttempt.current || directBanAttempt.current.id !== user.id) {
-      directBanAttempt.current = { id: user.id, key: actionKey() }
+  function openBanConfirmation(user: UserRecord) {
+    if (UI_PREVIEW_ONLY || actingRef.current || !Number.isSafeInteger(user.id) || user.id <= 0 ||
+      !Number.isFinite(user.role) || user.role >= 10 || user.status !== 1) return
+    setActionError('')
+    setBanTarget({ user, scope: banScope })
+  }
+
+  async function directBan() {
+    if (getAuthRevision() !== authRevision) { setBanTarget(null); return }
+    if (UI_PREVIEW_ONLY || actingRef.current || !banTarget || banTarget.scope !== currentBanScope.current) return
+    const { user, scope } = banTarget
+    if (!Number.isSafeInteger(user.id) || user.id <= 0 || !Number.isFinite(user.role) || user.role >= 10 || user.status !== 1) return
+    if (!directBanAttempt.current || directBanAttempt.current.id !== user.id || directBanAttempt.current.scope !== scope) {
+      directBanAttempt.current = { id: user.id, key: actionKey(), scope }
     }
+    const controller = new AbortController()
+    banRequest.current = controller
     setActing(true)
     actingRef.current = true
     setActionError('')
@@ -409,22 +438,32 @@ export default function UserManagement({
     setActionWarning('')
     const session = currentSession.current
     try {
-      const result = await requestJSON<{ warning?: string; action?: { remark_sync?: { state: string; error?: string } } }>(
+      const result = await requestJSON<{ warning?: string; action?: { user_id: number; action: string; state: string; after?: { status: number }; remark_sync?: { state: string; error?: string } } }>(
         `/api/users/${user.id}/ban`, {
           method: 'POST', headers: { 'Idempotency-Key': directBanAttempt.current.key },
           body: JSON.stringify({ reason: '后台人工封禁' }),
-        })
-      if (session !== currentSession.current) return
+        }, controller.signal)
+      if (controller.signal.aborted || session !== currentSession.current || scope !== currentBanScope.current) return
+      if (result.action?.user_id !== user.id || result.action.action !== 'ban' ||
+        !['verified', 'noop'].includes(result.action.state) || result.action.after?.status !== 2) {
+        throw new Error('服务器尚未确认该账号已封禁，请刷新详情并在处置历史核对。')
+      }
       if (result.warning || result.action?.remark_sync && result.action.remark_sync.state !== 'synced') {
         setActionWarning(result.warning || `账号已封禁，但用户备注未确认同步：${result.action?.remark_sync?.error || '请在风控中心的封禁列表检查用户备注。'}`)
       }
       setSuccess(`${user.username} 已封禁。`)
+      setBanTarget(null)
+      directBanAttempt.current = null
+      window.dispatchEvent(new Event('siteadmin:entities-changed'))
       setRefresh(value => value + 1)
     } catch (cause) {
-      if (session === currentSession.current) failed(cause, setActionError)
+      if (!controller.signal.aborted && session === currentSession.current && scope === currentBanScope.current) failed(cause, setActionError)
     } finally {
-      actingRef.current = false
-      if (session === currentSession.current) setActing(false)
+      if (banRequest.current === controller) {
+        banRequest.current = null
+        actingRef.current = false
+        if (!controller.signal.aborted && scope === currentBanScope.current) setActing(false)
+      }
     }
   }
 
@@ -436,14 +475,9 @@ export default function UserManagement({
     if (deleteAction && deleteConfirm.trim() !== expectedConfirm) return
     if (!reason.trim()) return
     const submitted = reason.trim()
-    const note = target.action === 'ban' ? banNote.trim() : ''
-    if ([...note].length > 255) {
-      setActionError('追加备注连同原内容与风控标记合计最多 255 字。')
-      return
-    }
     const session = currentSession.current
-    if (!actionAttempt.current || actionAttempt.current.reason !== submitted || actionAttempt.current.note !== note) {
-      actionAttempt.current = { key: actionKey(), reason: submitted, note }
+    if (!actionAttempt.current || actionAttempt.current.reason !== submitted) {
+      actionAttempt.current = { key: actionKey(), reason: submitted }
     }
     setActing(true)
     setActionError('')
@@ -459,7 +493,7 @@ export default function UserManagement({
         ? await requestJSON<{ warning?: string; action?: { remark_sync?: { state: string; error?: string } } }>(`/api/users/${target.user.id}/${target.action}`, {
           method: 'POST',
           headers: { 'Idempotency-Key': actionAttempt.current.key },
-          body: JSON.stringify(target.action === 'ban' ? { reason: submitted, note } : { reason: submitted }),
+          body: JSON.stringify({ reason: submitted }),
         })
         : null
       if (session !== currentSession.current) return
@@ -468,10 +502,9 @@ export default function UserManagement({
       } else if (deleteAction) {
         setSuccess(`${target.user.username} ${target.action === 'hard-delete' ? '已彻底删除' : '已注销'}。`)
         setActionWarning(deleteResult?.warning ?? '')
-      } else setSuccess(`${target.user.username} ${target.action === 'ban' ? '已封禁' : '已解封'}。`)
+      } else setSuccess(`${target.user.username} 已解封。`)
       setTarget(null)
       setSelected(null)
-      setBanNote('')
       actionAttempt.current = null
       setRefresh(value => value + 1)
     } catch (cause) {
@@ -550,9 +583,9 @@ export default function UserManagement({
         onClick={() => openDetails(user)}
         aria-label={`查看 ${user.username} 的详情`}><Eye className="h-4 w-4 mr-1" />详情</Button>
       <Button variant="ghost" size="sm" className={cn('h-8 px-2', user.status === 1 ? 'text-destructive hover:text-destructive hover:bg-destructive/10' : 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50')} type="button"
-        disabled={UI_PREVIEW_ONLY || user.role >= 10 || (user.status !== 1 && user.status !== 2) || acting}
-        title={user.role >= 10 ? '管理员账号受保护' : user.status === 1 ? '点击后立即封禁账号' : '解除本站记录的封禁'}
-        onClick={() => user.status === 1 ? void directBan(user) : openAction(user, 'unban')}>
+        disabled={UI_PREVIEW_ONLY || !Number.isFinite(user.role) || user.role >= 10 || (user.status !== 1 && user.status !== 2) || acting}
+        title={user.role >= 10 ? '管理员账号受保护' : user.status === 1 ? '确认后封禁账号' : '解除本站记录的封禁'}
+        onClick={() => user.status === 1 ? openBanConfirmation(user) : openAction(user, 'unban')}>
         {user.status === 1 ? <ShieldBan className="h-4 w-4 mr-1" /> : <ShieldCheck className="h-4 w-4 mr-1" />}{user.status === 1 ? '封禁' : '解封'}
       </Button>
       <Button variant="ghost" size="sm" className="h-8 px-2 text-destructive hover:text-destructive hover:bg-destructive/10" type="button"
@@ -837,17 +870,20 @@ export default function UserManagement({
           </div>}
     </AdminDialog>}
 
-    {!UI_PREVIEW_ONLY && target && <AdminDialog title={target.action === 'ban' ? '封禁账号' : target.action === 'unban' ? '解除封禁' : target.action === 'soft-delete' ? '注销用户' : '彻底删除用户'} onClose={() => { if (!acting) setTarget(null) }}>
+    {!UI_PREVIEW_ONLY && banTarget?.scope === banScope && <BanConfirmDialog userId={banTarget.user.id}
+      username={banTarget.user.username} busy={acting} error={actionError}
+      onCancel={() => { if (!acting) setBanTarget(null) }} onConfirm={() => void directBan()} />}
+
+    {!UI_PREVIEW_ONLY && target && <AdminDialog title={target.action === 'unban' ? '解除封禁' : target.action === 'soft-delete' ? '注销用户' : '彻底删除用户'} onClose={() => { if (!acting) setTarget(null) }}>
       <form className="um-action-form" onSubmit={event => void confirmAction(event)}>
-        <div className={cn('flex items-center gap-3 p-3 rounded-lg border', target.action === 'ban' || target.action !== 'unban' ? 'bg-destructive/5 border-destructive/20' : 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900')}>
-          {target.action === 'ban' ? <ShieldBan className="h-6 w-6 text-destructive" /> : target.action === 'unban' ? <ShieldCheck className="h-6 w-6 text-emerald-600" /> : <Trash2 className="h-6 w-6 text-destructive" />}<div className="min-w-0"><p className="font-medium break-all">{target.user.username}</p><p className="text-xs text-muted-foreground mt-1">用户 #{target.user.id}</p></div>
+        <div className={cn('flex items-center gap-3 p-3 rounded-lg border', target.action !== 'unban' ? 'bg-destructive/5 border-destructive/20' : 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900')}>
+          {target.action === 'unban' ? <ShieldCheck className="h-6 w-6 text-emerald-600" /> : <Trash2 className="h-6 w-6 text-destructive" />}<div className="min-w-0"><p className="font-medium break-all">{target.user.username}</p><p className="text-xs text-muted-foreground mt-1">用户 #{target.user.id}</p></div>
         </div>
-        <p className="text-sm text-muted-foreground leading-relaxed">{target.action === 'ban' ? '封禁后该账号将无法继续使用服务，现有会话将由 NewAPI 撤销。' : target.action === 'unban' ? '仅解除本站持有且状态未发生冲突的封禁，不恢复原本禁用或已过期的令牌。' : target.action === 'soft-delete' ? '注销会停用账号和有效令牌，并写入注销时间。操作原因与结果会持久保存；恢复需人工处理。' : '彻底删除会移除用户和关联令牌，操作后不可恢复。历史调用、财务与风控证据保留，操作原因与结果会持久保存。'}</p>
+        <p className="text-sm text-muted-foreground leading-relaxed">{target.action === 'unban' ? '仅解除本站持有且状态未发生冲突的封禁，不恢复原本禁用或已过期的令牌。' : target.action === 'soft-delete' ? '注销会停用账号和有效令牌，并写入注销时间。操作原因与结果会持久保存；恢复需人工处理。' : '彻底删除会移除用户和关联令牌，操作后不可恢复。历史调用、财务与风控证据保留，操作原因与结果会持久保存。'}</p>
         {actionError && <Notice kind="error">{actionError}</Notice>}
-        {target.action !== 'unban' && target.action !== 'ban' && <label className="um-field"><span>确认文本 <span className="text-destructive">*</span></span><Input aria-label="确认文本" value={deleteConfirm} disabled={acting} onChange={event => setDeleteConfirm(event.target.value)} placeholder={target.action === 'soft-delete' ? '注销用户' : '彻底删除'} autoFocus maxLength={16} /><small className="text-xs text-muted-foreground">请输入「{target.action === 'soft-delete' ? '注销用户' : '彻底删除'}」确认操作。</small></label>}
-        <label className="um-field"><span>操作原因 <span className="text-destructive">*</span></span><textarea aria-label="操作原因" className="um-textarea" rows={3} maxLength={500} required disabled={acting} value={reason} onChange={event => setReason(event.target.value)} placeholder={target.action === 'ban' ? '填写封禁原因' : target.action === 'unban' ? '填写解除封禁的原因' : '填写删除原因，记录将保留在用户操作记录与风控审计日志'} /></label>
-        {target.action === 'ban' && <label className="um-field"><span>追加用户备注（选填）</span><textarea aria-label="追加用户备注" className="um-textarea" rows={2} disabled={acting} value={banNote} onChange={event => setBanNote(event.target.value)} placeholder="补充复核细节或后续跟进事项" /><small className={`text-xs ${[...banNote.trim()].length > 255 ? 'text-destructive' : 'text-muted-foreground'}`}>已填写 {[...banNote.trim()].length} 字。保留 NewAPI 原备注并追加风控说明，仅管理员可见；原内容、标记与本次追加合计最多 255 字，超长会提示修改。</small></label>}
-        <div className="um-dialog-actions"><Button variant="outline" type="button" disabled={acting} onClick={() => setTarget(null)}>取消</Button><Button variant={target.action === 'unban' ? 'default' : 'destructive'} type="submit" disabled={acting || !reason.trim() || (target.action !== 'unban' && target.action !== 'ban' && deleteConfirm.trim() !== (target.action === 'soft-delete' ? '注销用户' : '彻底删除'))}>{acting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : target.action === 'unban' ? <ShieldCheck className="h-4 w-4 mr-2" /> : <ShieldBan className="h-4 w-4 mr-2" />}{acting ? '正在处理…' : target.action === 'ban' ? '确认封禁' : target.action === 'unban' ? '确认解封' : target.action === 'soft-delete' ? '确认注销' : '确认彻底删除'}</Button></div>
+        {target.action !== 'unban' && <label className="um-field"><span>确认文本 <span className="text-destructive">*</span></span><Input aria-label="确认文本" value={deleteConfirm} disabled={acting} onChange={event => setDeleteConfirm(event.target.value)} placeholder={target.action === 'soft-delete' ? '注销用户' : '彻底删除'} autoFocus maxLength={16} /><small className="text-xs text-muted-foreground">请输入「{target.action === 'soft-delete' ? '注销用户' : '彻底删除'}」确认操作。</small></label>}
+        <label className="um-field"><span>操作原因 <span className="text-destructive">*</span></span><textarea aria-label="操作原因" className="um-textarea" rows={3} maxLength={500} required disabled={acting} value={reason} onChange={event => setReason(event.target.value)} placeholder={target.action === 'unban' ? '填写解除封禁的原因' : '填写删除原因，记录将保留在用户操作记录与风控审计日志'} /></label>
+        <div className="um-dialog-actions"><Button variant="outline" type="button" disabled={acting} onClick={() => setTarget(null)}>取消</Button><Button variant={target.action === 'unban' ? 'default' : 'destructive'} type="submit" disabled={acting || !reason.trim() || (target.action !== 'unban' && deleteConfirm.trim() !== (target.action === 'soft-delete' ? '注销用户' : '彻底删除'))}>{acting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : target.action === 'unban' ? <ShieldCheck className="h-4 w-4 mr-2" /> : <ShieldBan className="h-4 w-4 mr-2" />}{acting ? '正在处理…' : target.action === 'unban' ? '确认解封' : target.action === 'soft-delete' ? '确认注销' : '确认彻底删除'}</Button></div>
       </form>
     </AdminDialog>}
 

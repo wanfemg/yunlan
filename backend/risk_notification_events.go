@@ -60,7 +60,7 @@ var riskNotificationFindingNames = map[string]string{
 	"call_failure_rate_spike":          "调用失败率突增",
 	"quota_consumption_spike":          "额度消耗突增",
 	"model_failure_concentration":      "模型失败率突增",
-	"ai_multi_account_suspected":       "AI 疑似一人多号，待人工复核",
+	"ai_multi_account_suspected":       "AI 疑似一人多号",
 }
 
 // Only durable assessments produce alert facts; arbitrary AI explanations and
@@ -88,12 +88,8 @@ func assessmentRiskNotification(assessment riskAssessment) riskNotificationEvent
 	if event.OccurredAt <= 0 {
 		event.OccurredAt = assessment.WindowEnd
 	}
-	if assessment.Whitelisted || assessment.Review != nil && assessment.Review.Status == "false_positive" {
+	if assessment.Whitelisted {
 		event.Level, event.State = "low", "excluded"
-		if assessment.Review != nil && assessment.Review.Status == "false_positive" {
-			event.ID = "assessment-review:" + assessment.Review.ID
-			event.OccurredAt = max(event.OccurredAt, assessment.Review.CreatedAt)
-		}
 	}
 	return event
 }
@@ -372,7 +368,7 @@ func riskNotificationLink(console, kind string, userID int64) string {
 	base.Path = strings.TrimRight(base.Path, "/") + "/risk"
 	query := url.Values{"view": {"notifications"}}
 	if kind == "assessment" {
-		query.Set("view", "ai")
+		query.Set("view", "suspects")
 		if userID > 0 {
 			query.Set("user_id", strconv.FormatInt(userID, 10))
 		}
@@ -426,14 +422,11 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 	lines := []string{}
 	switch kind {
 	case "assessment":
-		prefix := "需人工复核"
+		prefix := "风险用户"
 		accounts := map[int64]bool{}
 		for _, event := range events {
 			if event.UserID <= 0 || event.Level != "medium" && event.Level != "high" {
 				return riskNotificationMessage{}, errors.New("risk digest needs medium or high accounts")
-			}
-			if event.Level == "high" {
-				prefix = "需处置"
 			}
 			accounts[event.UserID] = true
 		}
@@ -441,17 +434,13 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 		if len(accounts) == 1 {
 			footerUserID = first.UserID
 		}
-		outcome = "检测命中，等待人工复核；不代表已封禁。"
+		outcome = "发现风险用户，等待管理员处理；账号尚未封禁。"
 		shown := map[int64]bool{}
 		for _, event := range events {
 			if shown[event.UserID] || len(shown) >= 10 {
 				continue
 			}
 			shown[event.UserID] = true
-			level := "需复核"
-			if event.Level == "high" {
-				level = "需处置"
-			}
 			reasons := []string{}
 			for _, id := range event.FindingIDs {
 				name, known := riskNotificationFindingNames[id]
@@ -460,9 +449,9 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 				}
 			}
 			if len(reasons) == 0 {
-				reasons = []string{"规则指标需复核"}
+				reasons = []string{"规则指标异常"}
 			}
-			line := fmt.Sprintf("- 账号 **#%d** · %s · %s", event.UserID, level, strings.Join(reasons, " / "))
+			line := fmt.Sprintf("- 账号 **#%d** · 待处理 · %s", event.UserID, strings.Join(reasons, " / "))
 			if link := riskNotificationLink(config.ConsoleURL, "assessment", event.UserID); link != "" {
 				line += " · [查看账号](" + link + ")"
 			}
@@ -485,7 +474,7 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 		case "uncertain", "conflict":
 			prefix, outcome = "处置待核对", "上游状态或归属未确认，请查看记录；未声称处置成功。"
 		case "failed":
-			outcome = "本次处置未完成，原始记录保留，请人工复核。"
+			outcome = "本次操作未完成，请查看状态与错误记录后处理。"
 		default:
 			return riskNotificationMessage{}, errors.New("unsupported action notification state")
 		}
@@ -507,7 +496,7 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 			fmt.Sprintf("- **结果**：已验证封禁 %d · 异常项 %d", first.Banned, first.Errors))
 	case "system_fault", "system_recovered", "ip_fault", "ip_recovered":
 		name := map[string]string{
-			"ai_assessment": "AI 风险复核", "log_sync": "日志同步", "risk_scan": "风险扫描",
+			"ai_assessment": "AI 风险检测", "log_sync": "日志同步", "risk_scan": "风险扫描",
 			"ip_maintenance": "IP 情报更新", "native_login_audit": "登录审计同步",
 		}[first.FaultKey]
 		if name == "" {

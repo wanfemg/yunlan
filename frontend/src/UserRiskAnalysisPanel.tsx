@@ -8,7 +8,7 @@ import { Button } from './components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
 import { ScrollRegion } from './components/ScrollRegion'
 import { RiskRelatedEvidence } from './RiskEvidence'
-import type { ManualRiskReview, RelatedRiskEvidence } from './RiskEvidence'
+import type { RelatedRiskEvidence } from './RiskEvidence'
 import { useIPDetails } from './IPDetailsContext'
 
 type RiskFeatures = {
@@ -76,8 +76,6 @@ type UserRiskAnalysis = {
   multi_account_evidence?: RelatedRiskEvidence[]
   multi_account_evidence_truncated?: boolean
   model_failures_truncated?: boolean
-  review?: ManualRiskReview
-  latest_review?: ManualRiskReview
   sync_state?: string
 }
 
@@ -106,10 +104,10 @@ const timestamps = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
 const actionLabels: Record<string, string> = {
-  observe: '持续观察', review: '人工复核', ban: '建议封禁（规则）', unban: '建议解除封禁',
+  observe: '仅记录', review: '风险提示', ban: '历史封禁建议', unban: '解除封禁',
 }
 const dispositionLabels: Record<string, string> = {
-  action_required: '需处置', review: '需人工复核', observe: '仅记录', excluded: '已排除',
+  action_required: '待处理', review: '待处理', observe: '仅记录', excluded: '已排除',
 }
 const dispositionVariants: Record<string, 'destructive' | 'warning' | 'success' | 'secondary'> = {
   action_required: 'destructive', review: 'warning', observe: 'secondary', excluded: 'success',
@@ -304,7 +302,7 @@ export default function UserRiskAnalysisPanel({
     <div className="um-detail-section um-detail-section--risk">
       <header>
         <h4>风控分析</h4>
-        <p>规则评分、证据分层与处理建议</p>
+        <p>检测结果与关联证据</p>
       </header>
       <div className="um-detail-section-toolbar">
         <span className="um-detail-section-user">{username || `账号 #${userId}`}</span>
@@ -390,7 +388,6 @@ export default function UserRiskAnalysisPanel({
           </TableRow>)}</TableBody>
         </Table>
         {analysis.findings.length === 0 && <p className="py-3 text-center text-xs text-muted-foreground">当前窗口没有命中已配置规则。</p>}
-        <p className="text-xs text-muted-foreground">自动处置资格：{analysis.auto_eligible ? '组合规则条件已满足' : '未满足自动处置条件'}。AI 意见不单独触发封禁。</p>
       </section>
 
       <section className="space-y-3 rounded-lg border bg-muted/20 p-4">

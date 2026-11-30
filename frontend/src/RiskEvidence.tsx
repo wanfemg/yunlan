@@ -1,10 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Save, UsersRound } from 'lucide-react'
-import { ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
+import { UsersRound } from 'lucide-react'
 import { Notice } from './ModuleUI'
 import { Badge } from './components/ui/badge'
-import { Button } from './components/ui/button'
-import { Select } from './components/ui/select'
 import { UserIdentityButton } from './components/UserIdentityButton'
 import { LoginClientSummary } from './components/LoginClientSummary'
 import { useIPDetails } from './IPDetailsContext'
@@ -108,18 +104,6 @@ export function MultiAccountBadge({ result, pending = false }: { result?: MultiA
     className="max-w-full whitespace-normal" title={result?.reason}>
     {result ? multiAccountVerdictLabels[result.verdict] : pending ? '多号关联待 AI 复核' : '暂无多号结论'}
   </Badge>
-}
-
-export type ManualRiskReview = {
-  id: string
-  user_id: number
-  assessment_id: string
-  status: 'pending' | 'confirmed' | 'false_positive' | 'watching'
-  reason: string
-  operator: string
-  rule_version: number
-  detection_revision: number
-  created_at: number
 }
 
 function isIPLiteral(value: string) {

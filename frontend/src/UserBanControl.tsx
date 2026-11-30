@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, ShieldBan } from 'lucide-react'
-import { actionKey, ApiError, requestJSON, UI_PREVIEW_ONLY } from './api'
-import { Notice } from './ModuleUI'
+import { actionKey, ApiError, getAuthRevision, requestJSON, UI_PREVIEW_ONLY } from './api'
 import { Button } from './components/ui/button'
+import BanConfirmDialog from './BanConfirmDialog'
 
 const manualBanReason = '后台人工封禁'
 
@@ -44,7 +44,11 @@ export default function UserBanControl({ user, tokenVersion = 0, onChanged, onUn
   onUnauthorized: () => void
 }) {
   const session = sessionStorage.getItem('siteadmin-token')
-  const scope = JSON.stringify([user.id, tokenVersion, session])
+  const authRevision = getAuthRevision()
+  const scope = JSON.stringify([user.id, user.role, user.status, tokenVersion, session, authRevision])
+  const currentScope = useRef(scope)
+  currentScope.current = scope
+  const [confirmation, setConfirmation] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const request = useRef<AbortController | null>(null)
@@ -54,13 +58,15 @@ export default function UserBanControl({ user, tokenVersion = 0, onChanged, onUn
   callbacks.current = { onChanged, onUnauthorized }
   const protectedUser = user.role >= 10
   const canBan = !UI_PREVIEW_ONLY && Number.isSafeInteger(user.id) && user.id > 0 &&
-    !protectedUser && user.status === 1
+    Number.isFinite(user.role) && !protectedUser && user.status === 1
 
   useEffect(() => {
     setError('')
     setBusy(false)
+    setConfirmation(null)
     request.current?.abort()
     request.current = null
+    inFlight.current = false
     attempt.current = null
     return () => {
       request.current?.abort()
@@ -69,7 +75,8 @@ export default function UserBanControl({ user, tokenVersion = 0, onChanged, onUn
   }, [scope])
 
   async function ban() {
-    if (!canBan || inFlight.current) return
+    if (getAuthRevision() !== authRevision) { setConfirmation(null); return }
+    if (!canBan || confirmation !== scope || currentScope.current !== scope || inFlight.current) return
     if (!attempt.current || attempt.current.scope !== scope) {
       attempt.current = { scope, key: actionKey() }
     }
@@ -83,32 +90,37 @@ export default function UserBanControl({ user, tokenVersion = 0, onChanged, onUn
         method: 'POST', headers: { 'Idempotency-Key': attempt.current.key },
         body: JSON.stringify({ user_id: user.id, action: 'ban', reason: manualBanReason }),
       }, controller.signal)
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || currentScope.current !== scope) return
       if (result.action?.user_id !== user.id || result.action.action !== 'ban' ||
         !['verified', 'noop'].includes(result.action.state) || result.action.after?.status !== 2) {
         throw new Error('服务器尚未确认该账号已封禁，请刷新详情并在处置历史核对。')
       }
       const warning = result.warning || (result.action.remark_sync && result.action.remark_sync.state !== 'synced'
         ? `封禁已确认，但用户备注尚未同步：${result.action.remark_sync.error || '请在处置历史核对。'}` : '')
+      setConfirmation(null)
+      attempt.current = null
       window.dispatchEvent(new Event('siteadmin:entities-changed'))
       callbacks.current.onChanged({ message: `${user.username || `用户 #${user.id}`} 已封禁。`, warning })
     } catch (cause) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || currentScope.current !== scope) return
       setError(banError(cause))
       if (cause instanceof ApiError && cause.status === 401) callbacks.current.onUnauthorized()
     } finally {
-      inFlight.current = false
-      if (request.current === controller) request.current = null
-      if (!controller.signal.aborted) setBusy(false)
+      if (request.current === controller) {
+        request.current = null
+        inFlight.current = false
+        if (!controller.signal.aborted && currentScope.current === scope) setBusy(false)
+      }
     }
   }
 
   return <div className="min-w-0">
-    <Button type="button" size="sm" variant="destructive" disabled={!canBan || busy} onClick={() => void ban()}
-      title={protectedUser ? '管理员账号受保护' : user.status === 2 ? '该用户已封禁' : user.status !== 1 ? '账号状态不可用' : '点击后立即封禁此用户'}>
+    <Button type="button" size="sm" variant="destructive" disabled={!canBan || busy} onClick={() => { setError(''); setConfirmation(scope) }}
+      title={protectedUser ? '管理员账号受保护' : user.status === 2 ? '该用户已封禁' : !canBan ? '账号状态不可用' : '确认后封禁此用户'}>
       {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldBan className="mr-2 h-4 w-4" />}
       {protectedUser ? '管理员受保护' : user.status === 2 ? '已封禁' : busy ? '正在封禁…' : '封禁用户'}
     </Button>
-    {error && <Notice kind="error">{error}</Notice>}
+    {confirmation === scope && canBan && <BanConfirmDialog userId={user.id} username={user.username}
+      busy={busy} error={error} onCancel={() => setConfirmation(null)} onConfirm={() => void ban()} />}
   </div>
 }

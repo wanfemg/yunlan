@@ -169,6 +169,7 @@ func validateRiskConfig(config riskConfig) error {
 }
 
 func publicRiskConfig(config riskConfig) map[string]any {
+	config.AutoExecute = false
 	config.AI = normalizeRiskAIConfig(config.AI)
 	raw, _ := json.Marshal(config)
 	var result map[string]any
@@ -176,6 +177,29 @@ func publicRiskConfig(config riskConfig) map[string]any {
 	ai := result["ai"].(map[string]any)
 	delete(ai, "api_key")
 	ai["api_key_configured"] = config.AI.APIKey != ""
+	return result
+}
+
+// Remove retired workflow metadata from historical responses without deleting
+// the original records or changing their audit history.
+func publicRiskAssessment(payload json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil {
+		return payload
+	}
+	delete(fields, "review")
+	delete(fields, "latest_review")
+	fields["auto_eligible"] = json.RawMessage("false")
+	if string(fields["proposed_action"]) == `"ban"` {
+		fields["proposed_action"] = json.RawMessage(`"review"`)
+	}
+	if string(fields["disposition"]) == `"action_required"` {
+		fields["disposition"] = json.RawMessage(`"review"`)
+	}
+	result, err := json.Marshal(fields)
+	if err != nil {
+		return payload
+	}
 	return result
 }
 
@@ -526,6 +550,7 @@ func (store *riskControlStore) config(ctx context.Context) (riskConfig, error) {
 		return riskConfig{}, err
 	}
 	config.AI = normalizeRiskAIConfig(config.AI)
+	config.AutoExecute = false
 	if err := validateRiskConfig(config); err != nil {
 		return riskConfig{}, riskFailure(http.StatusServiceUnavailable, "stored risk configuration is invalid")
 	}
@@ -574,15 +599,6 @@ type riskAction struct {
 	RuleVersion     int64           `json:"rule_version,omitempty"`
 	EvidenceIDs     []string        `json:"evidence_ids,omitempty"`
 }
-
-type riskActionEvidence struct {
-	AssessmentID      string
-	RuleVersion       int64
-	DetectionRevision int
-	EvidenceIDs       []string
-}
-
-type riskEvidenceKey struct{}
 
 type riskSnapshotKey struct{}
 
@@ -701,6 +717,9 @@ func (s *dashboardService) performRiskUserAction(ctx context.Context, userID int
 		operator == "" || len(operator) > 120 || idempotencyKey == "" || len(idempotencyKey) > 200 {
 		return nil, riskFailure(http.StatusBadRequest, "user, action, reason, operator and Idempotency-Key are required")
 	}
+	if operator != "admin" {
+		return nil, riskFailure(http.StatusForbidden, "账号封禁和解封仅接受管理员手动操作；检测任务只保存结果和发送通知。")
+	}
 	note := ""
 	if len(notes) > 0 {
 		note = strings.TrimSpace(notes[0])
@@ -760,50 +779,6 @@ func (s *dashboardService) performRiskUserAction(ctx context.Context, userID int
 	if current.Status != 1 && current.Status != 2 {
 		return nil, riskFailure(http.StatusConflict, "unsupported current user status")
 	}
-	evidence, hasEvidence := ctx.Value(riskEvidenceKey{}).(riskActionEvidence)
-	if operator == "risk-scan" && action == "ban" {
-		currentConfig, err := store.config(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !currentConfig.AutoExecute || currentConfig.DryRun || riskWhitelisted(currentConfig, userID) {
-			return nil, riskFailure(http.StatusForbidden, "current automatic-action policy excludes this operation")
-		}
-		if !hasEvidence || evidence.AssessmentID == "" || evidence.RuleVersion != currentConfig.Version ||
-			evidence.DetectionRevision != riskDetectionRevision {
-			return nil, riskFailure(http.StatusConflict, "scan evidence uses an older risk policy; start a new scan")
-		}
-		var saved riskAssessment
-		found, err := store.get(ctx, "assessment:"+evidence.AssessmentID, &saved)
-		if err != nil {
-			return nil, err
-		}
-		if !found || saved.UserID != userID || !saved.AutoEligible ||
-			saved.Review != nil && saved.Review.Status == "false_positive" {
-			return nil, riskFailure(http.StatusConflict, "scan evidence was withdrawn or marked as a false positive")
-		}
-		latestReview, err := store.userReview(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		if latestReview != nil && latestReview.Status == "false_positive" &&
-			latestReview.RuleVersion == saved.RuleVersion && latestReview.DetectionRevision == saved.DetectionRevision &&
-			(latestReview.AssessmentID == saved.ID || latestReview.RulesFingerprint != "" && latestReview.RulesFingerprint == saved.RulesFingerprint) {
-			return nil, riskFailure(http.StatusConflict, "current manual review excludes this scan evidence")
-		}
-		if s.network == nil || saved.WindowEnd <= saved.WindowStart {
-			return nil, riskFailure(http.StatusForbidden, "automatic actions require verified event coverage")
-		}
-		// Retention may have changed since this assessment was saved. Recheck
-		// both the evaluated window and its equal-length comparison baseline.
-		complete, err := s.network.historyCompleteFor(ctx, saved.WindowStart-(saved.WindowEnd-saved.WindowStart))
-		if err != nil {
-			return nil, err
-		}
-		if !complete {
-			return nil, riskFailure(http.StatusForbidden, "automatic actions require complete API call coverage including the baseline window")
-		}
-	}
 	if exists && !sameRiskUserState(current, record.Before) {
 		return nil, riskFailure(http.StatusConflict, "previous action needs reconciliation; its original state no longer matches")
 	}
@@ -826,9 +801,6 @@ func (s *dashboardService) performRiskUserAction(ctx context.Context, userID int
 		}
 	}
 	record = next
-	if hasEvidence {
-		record.AssessmentID, record.RuleVersion, record.EvidenceIDs = evidence.AssessmentID, evidence.RuleVersion, evidence.EvidenceIDs
-	}
 	var original *riskAction
 	if action == "unban" {
 		original, err = store.activeBan(ctx, userID)
@@ -998,8 +970,6 @@ type riskAssessment struct {
 	MultiAccountFingerprint       string                     `json:"multi_account_fingerprint,omitempty"`
 	AIFromCache                   bool                       `json:"ai_from_cache,omitempty"`
 	ModelFailuresTruncated        bool                       `json:"model_failures_truncated"`
-	Review                        *riskReviewRecord          `json:"review,omitempty"`
-	LatestReview                  *riskReviewRecord          `json:"latest_review,omitempty"`
 	SyncState                     string                     `json:"sync_state,omitempty"`
 	EvidenceFingerprint           string                     `json:"evidence_fingerprint,omitempty"`
 	RulesFingerprint              string                     `json:"rules_fingerprint,omitempty"`
@@ -1026,9 +996,8 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 	return false
 }
 
-// Bump when changing scoring semantics. Old assessments stay visible, but may
-// not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 8
+// Bump when changing detection semantics so old evidence cannot be reused.
+const riskDetectionRevision = 9
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{
@@ -1128,7 +1097,6 @@ func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, event
 	if result.Features.Calls >= config.MinRequests && result.Features.MaxTokenIPsAtHighRPM >= config.ConcurrentTokenIPs {
 		result.Findings = append(result.Findings, riskFinding{ID: "token_fanout_with_burst", Source: "api_call", Score: 80,
 			Description: "The account reached its request-rate threshold in a calendar minute when the same token used multiple public API exits."})
-		result.AutoEligible = result.Features.BaselineAvailable && result.Features.BurstRatio >= config.MinBurstRatio
 		if !result.Features.BaselineAvailable {
 			result.DataNotes = append(result.DataNotes, "The previous equal-length window has insufficient calls for automatic-action baselining.")
 		} else if result.Features.BurstRatio < config.MinBurstRatio {
@@ -1347,7 +1315,7 @@ func (s *dashboardService) assessRiskUser(ctx context.Context, userID int64, con
 	} else if config.AI.Enabled {
 		assessment.AI = riskAIResult{Status: "skipped"}
 	}
-	if err := s.saveRiskAssessmentWithReview(ctx, &assessment, nil); err != nil {
+	if err := s.saveRiskAssessment(ctx, &assessment, nil); err != nil {
 		return riskAssessment{}, err
 	}
 	s.notifyRiskAssessment(ctx, assessment)
@@ -1598,6 +1566,7 @@ func (s *dashboardService) riskUpdateConfigHTTP(c *gin.Context) {
 		return
 	}
 	next.Version = current.Version + 1
+	next.AutoExecute = false
 	next.AI = normalizeRiskAIConfig(next.AI)
 	if err := validateRiskConfig(next); err != nil {
 		riskHTTPError(c, err)
@@ -1633,6 +1602,7 @@ func (s *dashboardService) riskHistoryHTTP(prefix string) gin.HandlerFunc {
 		items := make([]any, 0, len(records))
 		for _, payload := range records {
 			if prefix == "assessment:" {
+				payload = publicRiskAssessment(payload)
 				var assessment struct {
 					WindowStart int64 `json:"window_start"`
 				}
@@ -1771,7 +1741,7 @@ func (s *dashboardService) riskUserAnalysisHTTP(c *gin.Context) {
 	if assessment.ProposedAction == "ban" {
 		assessment.ProposedAction = "review"
 	}
-	assessment.DataNotes = append(assessment.DataNotes, "当前为只读即时分析，不授予自动执行资格；正式审核与扫描仍需同步完成并通过全部处置门槛。")
+	assessment.DataNotes = append(assessment.DataNotes, "检测仅记录风险与通知；账号封禁由管理员确认后执行。")
 	if syncPending {
 		assessment.HistoryComplete = false
 		assessment.DataNotes = append(assessment.DataNotes, "调用记录正在后台同步，本次即时分析使用最近已提交的事件；同步完成后刷新可获得完整窗口结果。")

@@ -236,7 +236,7 @@ func TestRiskPreparedThousandAccountsUseBoundedDatabaseReadsAndExcludeDeletedRel
 			database.users = append(database.users, managedUserRecord{ID: 1201, Status: 1, Role: 1, deletedAtKnown: true})
 			events = append(events,
 				matrixTestEvent("deleted-token", networkSourceCall, 1201, 920, "1.1.1.1", 1))
-			review := riskReviewRecord{ID: "current-review", UserID: 1200, AssessmentID: "saved", Status: "watching"}
+			review := map[string]any{"id": "current-review", "user_id": 1200, "assessment_id": "saved", "status": "watching"}
 			database.reviews["review:user:1200"], _ = json.Marshal(review)
 			db := sql.OpenDB(riskEvidenceTestConnector{state: database})
 			t.Cleanup(func() { _ = db.Close() })
@@ -256,11 +256,10 @@ func TestRiskPreparedThousandAccountsUseBoundedDatabaseReadsAndExcludeDeletedRel
 				t.Fatal(err)
 			}
 			if len(prepared.Users) != 1200 || prepared.Users[1200].AuthVersion != 1200 ||
-				!prepared.Users[1200].AuthVersionKnown || prepared.Reviews[1200] == nil ||
-				prepared.Reviews[1200].Status != "watching" {
-				t.Fatalf("batched preparation lost adapter fields or current review: users=%d review=%+v", len(prepared.Users), prepared.Reviews[1200])
+				!prepared.Users[1200].AuthVersionKnown {
+				t.Fatalf("batched preparation lost adapter fields: users=%d", len(prepared.Users))
 			}
-			if database.userReads != 1 || database.reviewReads != 6 {
+			if database.userReads != 1 || database.reviewReads != 0 {
 				t.Fatalf("thousand-account preparation used unbounded database reads: users=%d reviews=%d", database.userReads, database.reviewReads)
 			}
 			for _, group := range prepared.Groups {
@@ -313,7 +312,7 @@ func TestRiskPreparedGroupsRemainDirectAndInvalidateCanonicalMembership(t *testi
 	}
 }
 
-func TestRiskPreparedManualReviewAppliesOnlyToSameRuleEvidence(t *testing.T) {
+func TestRiskPreparedLegacyManualReviewDoesNotAffectRuleEvidence(t *testing.T) {
 	service := riskTestService()
 	service.config.NetworkHistoryComplete = true
 	state := service.userState()
@@ -331,10 +330,9 @@ func TestRiskPreparedManualReviewAppliesOnlyToSameRuleEvidence(t *testing.T) {
 		return prepared
 	}
 	before := prepare(events, 1000)
-	review := riskReviewRecord{
-		ID: "review", UserID: 1, AssessmentID: "earlier-assessment", Status: "false_positive",
-		Reason: "private review text", RuleVersion: config.Version, DetectionRevision: riskDetectionRevision,
-		RulesFingerprint: before.RulesFingerprints[1],
+	review := map[string]any{
+		"id": "review", "user_id": 1, "assessment_id": "earlier-assessment", "status": "false_positive",
+		"rules_fingerprint": before.RulesFingerprints[1],
 	}
 	if err := service.risk.put(context.Background(), "review:user:1", review); err != nil {
 		t.Fatal(err)
@@ -345,9 +343,8 @@ func TestRiskPreparedManualReviewAppliesOnlyToSameRuleEvidence(t *testing.T) {
 	if err := service.enrichRiskPreparedAssessment(context.Background(), &assessment, config, after); err != nil {
 		t.Fatal(err)
 	}
-	if assessment.Review == nil || assessment.Review.Status != "false_positive" ||
-		assessment.LatestReview == nil || before.Fingerprints[1] == after.Fingerprints[1] {
-		t.Fatalf("same-evidence review was lost or failed to invalidate cached AI: %+v", assessment)
+	if before.Fingerprints[1] != after.Fingerprints[1] {
+		t.Fatalf("legacy feedback invalidated unchanged cached evidence: %+v", assessment)
 	}
 	changed := append(append([]networkEvent(nil), events...),
 		matrixTestEvent("new-evidence", networkSourceCall, 1, 930, "8.8.8.8", 1))
@@ -357,8 +354,8 @@ func TestRiskPreparedManualReviewAppliesOnlyToSameRuleEvidence(t *testing.T) {
 	if err := service.enrichRiskPreparedAssessment(context.Background(), &assessment, config, newEvidence); err != nil {
 		t.Fatal(err)
 	}
-	if assessment.Review != nil || assessment.LatestReview == nil || assessment.LatestReview.Status != "false_positive" {
-		t.Fatal("old false-positive review silently approved different account evidence")
+	if newEvidence.Fingerprints[1] == after.Fingerprints[1] {
+		t.Fatal("new account activity did not invalidate detection evidence")
 	}
 }
 
@@ -392,7 +389,7 @@ func TestRiskPreparedGlobalFailurePreservesIndependentBurstAndSafetyGuards(t *te
 	for _, guard := range []string{"none", "history", "administrator"} {
 		t.Run(guard, func(t *testing.T) {
 			assessment := evaluateRiskEvents(1, 900, 1000, config, events)
-			if !assessment.AutoEligible {
+			if len(assessment.Findings) == 0 || assessment.Findings[0].ID != "token_fanout_with_burst" {
 				t.Fatal("fixture lacks independent deterministic token burst")
 			}
 			if guard == "history" {
@@ -407,8 +404,8 @@ func TestRiskPreparedGlobalFailurePreservesIndependentBurstAndSafetyGuards(t *te
 			if len(assessment.Findings) != 1 || assessment.Findings[0].ID != "token_fanout_with_burst" || assessment.Score != 80 {
 				t.Fatalf("shared outage hid independent deterministic evidence: %+v", assessment)
 			}
-			if guard == "none" && (!assessment.AutoEligible || assessment.ProposedAction != "ban") {
-				t.Fatal("shared outage removed independent deterministic eligibility")
+			if guard == "none" && (assessment.AutoEligible || assessment.ProposedAction != "review") {
+				t.Fatal("independent deterministic evidence did not remain a manual decision")
 			}
 			if guard != "none" && (assessment.AutoEligible || assessment.ProposedAction == "ban") {
 				t.Fatalf("shared outage finalization bypassed the %s guard", guard)
@@ -580,9 +577,9 @@ func TestRiskPreparedRulesModePreservesSameEvidenceManualReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review := riskReviewRecord{
-		ID: "same-evidence-review", UserID: 1, AssessmentID: "original-assessment", Status: "false_positive",
-		RuleVersion: config.Version, DetectionRevision: riskDetectionRevision, RulesFingerprint: original.RulesFingerprints[1],
+	review := map[string]any{
+		"id": "same-evidence-review", "user_id": 1, "assessment_id": "original-assessment", "status": "false_positive",
+		"rules_fingerprint": original.RulesFingerprints[1],
 	}
 	if err := service.risk.put(context.Background(), "review:user:1", review); err != nil {
 		t.Fatal(err)
@@ -599,9 +596,8 @@ func TestRiskPreparedRulesModePreservesSameEvidenceManualReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if prepared.RulesFingerprints[1] != original.RulesFingerprints[1] ||
-		assessment.Review == nil || assessment.Review.Status != "false_positive" ||
-		assessment.AutoEligible || assessment.ProposedAction != "observe" {
-		t.Fatalf("execution-only mode flags reopened identical reviewed evidence: %+v", assessment)
+		assessment.AutoEligible || assessment.ProposedAction != "review" {
+		t.Fatalf("retired feedback blocked current rule evidence: %+v", assessment)
 	}
 }
 

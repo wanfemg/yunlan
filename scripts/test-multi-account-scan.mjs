@@ -6,6 +6,8 @@ import path from 'node:path'
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright')
 const baseURL = process.env.SITEADMIN_TEST_URL || 'http://127.0.0.1:5173'
+const widths = process.env.SITEADMIN_TEST_WIDTHS ? process.env.SITEADMIN_TEST_WIDTHS.split(',').map(Number) : [1440, 390, 320]
+assert.ok(widths.length && widths.every(width => [1440, 390, 320].includes(width)))
 const output = path.resolve('.runtime/multi-account-scan')
 await mkdir(output, { recursive: true })
 const storagePath = process.env.SITEADMIN_TEST_STORAGE_STATE || path.resolve('.runtime/client-matrix/owner-storage.json')
@@ -48,7 +50,7 @@ const features = {
 const assessment = {
   id: 'multi-account-assessment-501', user_id: 501, username: 'multi-501',
   window_start: ruleStart, window_end: end, created_at: end, rule_version: 8, detection_revision: 9,
-  features, findings: [], score: 0, level: 'low', proposed_action: 'review',
+  features, findings: [], score: 0, level: 'low', proposed_action: 'review', disposition: 'review', categories: ['multi_account'],
   auto_eligible: false, whitelisted: false, dry_run: true,
   ai: { status: 'assessed', risk_level: 'medium', confidence: .88, reason: '多号关联需要复核。', recommendation: 'review',
     multi_account: { verdict: 'suspected', confidence: .88, evidence_ids: ['shared_token:9'], reason: '账号之间存在直接令牌关联，需人工核实同一人多号。' } },
@@ -70,7 +72,7 @@ const candidates = [
 
 function member(id, ai_review) {
   return {
-    user: { id, username: `matrix-${id}`, display_name: `关联账号 ${id}`, group: 'default' },
+    user: { id, username: `matrix-${id}`, display_name: `关联账号 ${id}`, group: 'default', role: 1, status: 1 },
     browser_ids: [], login_ips: ['8.8.4.4'], call_ips: ['1.1.1.1'], token_ids: ['9'],
     login_events: 2, call_events: 3, first_seen: start + 100, last_seen: end - 100,
     details_truncated: false, ai_review,
@@ -150,14 +152,20 @@ async function closeVisibleDialog(page, dialog) {
 }
 
 try {
-  for (const width of [1440, 390, 320]) {
+  for (const width of widths) {
     const context = await browser.newContext({
       viewport: { width, height: width < 768 ? 620 : 900 }, deviceScaleFactor: width > 1280 ? .8 : 1,
       reducedMotion: 'reduce', ...(ownerStorage ? { storageState: ownerStorage } : {}),
     })
     const page = await context.newPage()
     const errors = []
+    const mutations = []
     page.on('pageerror', error => errors.push(error.message))
+    page.on('request', request => {
+      if (request.method() !== 'GET' && /\/api\/risk\/(?:actions|users\/\d+\/review)(?:\/|$)/.test(new URL(request.url()).pathname)) {
+        mutations.push(new URL(request.url()).pathname)
+      }
+    })
     await login(page, context)
     const original = await dataFrom(await page.request.get(`${baseURL}/api/risk/config`))
     const config = { ...original, version: 8, enabled: false, dry_run: true, auto_execute: false, window_seconds: 3600,
@@ -209,19 +217,24 @@ try {
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'UI drilldown range inspected' }) })
     })
 
-    await page.goto(`${baseURL}/risk?view=ai`)
-    const candidatesRegion = page.getByRole('region', { name: '可疑用户列表', exact: true })
-    const suspicious = candidatesRegion.getByRole('row').filter({ hasText: 'multi-501' })
+    await page.goto(`${baseURL}/risk?view=suspects`)
+    const candidatesRegion = page.getByRole('region', { name: '风险用户列表', exact: true })
+    const rows = width >= 768 ? candidatesRegion.locator('.rc-risk-users-desktop').getByRole('row')
+      : candidatesRegion.locator('.rc-risk-users-mobile').getByRole('listitem')
+    const suspicious = rows.filter({ hasText: 'multi-501' })
     await suspicious.getByText('AI 疑似一人多号', { exact: true }).waitFor()
-    assert.match(await suspicious.innerText(), /0\s*\/ 100/, 'A zero rule score must not hide the AI multi-account result')
-    const insufficient = candidatesRegion.getByRole('row').filter({ hasText: 'multi-503' })
+    await suspicious.getByRole('button', { name: '封禁账号 501', exact: true }).waitFor()
+    assert.equal(await suspicious.getByText('/ 100', { exact: false }).count(), 0, 'Risk users must be presented by findings rather than score grades')
+    const insufficient = rows.filter({ hasText: 'multi-503' })
     await insufficient.getByText('多号证据不足', { exact: true }).waitFor()
-    await insufficient.getByText('缓存复用', { exact: true }).waitFor()
-    const ordinary = candidatesRegion.getByRole('row').filter({ hasText: 'rule-504' })
+    if (width >= 768) await insufficient.getByText('缓存复用', { exact: true }).waitFor()
+    const ordinary = rows.filter({ hasText: 'rule-504' })
     await ordinary.getByText('暂无多号结论', { exact: true }).waitFor()
     assert.equal(await ordinary.getByText('AI 疑似一人多号', { exact: true }).count(), 0)
     await suspicious.getByRole('button', { name: '查看账号 501 的检测证据', exact: true }).click()
     const detail = page.getByRole('dialog', { name: '账号审核证据', exact: true })
+    assert.equal(await detail.locator('.rc-manual-review').count(), 0, 'Risk evidence must not contain a manual approval stage')
+    assert.equal(await detail.getByRole('button', { name: '保存复核', exact: true }).count(), 0)
     const multi = detail.getByRole('region', { name: '一人多号复核', exact: true })
     await multi.getByText('共享登录 IP', { exact: true }).first().waitFor()
     await multi.getByText('共享调用令牌', { exact: true }).first().waitFor()
@@ -249,6 +262,10 @@ try {
     await closeVisibleDialog(page, ipDialog)
     await detail.locator('.admin-dialog-body').evaluate(element => { element.scrollTop = element.scrollHeight })
     await closeVisibleDialog(page, detail)
+    await page.goto(`${baseURL}/risk?view=ai`)
+    await page.getByRole('button', { name: '查看风险用户', exact: true }).waitFor()
+    assert.equal(await page.getByRole('region', { name: '风险用户列表', exact: true }).count(), 0,
+      'AI settings and risk-user actions must remain separate views')
     await page.getByPlaceholder('输入账号 ID', { exact: true }).fill('501')
     await page.getByRole('button', { name: '发起 AI 审核', exact: true }).click()
     const resultCard = page.getByText('AI 评估结果', { exact: true }).locator('xpath=../../..')
@@ -256,7 +273,7 @@ try {
     await conclusion.getByText('疑似一人多号', { exact: true }).waitFor()
     assert.equal(await conclusion.getByText('低风险', { exact: true }).count(), 0,
       'A generic low rule result must not override the multi-account suspicion')
-    await resultCard.getByText('人工复核', { exact: true }).first().waitFor()
+    await resultCard.getByText('风险提示', { exact: true }).first().waitFor()
     await resultCard.getByRole('button', { name: '关闭', exact: true }).click()
 
     await page.getByRole('button', { name: /规则与 AI 配置/ }).click()
@@ -268,11 +285,17 @@ try {
     await page.getByText(/规则配置已保存，当前版本/).waitFor()
     assert.equal(saves[0].multi_account_enabled, true)
     assert.equal(saves[0].multi_account_window_seconds, 604800)
+    assert.equal(saves[0].auto_execute, false, 'Saving AI settings must never enable automatic bans')
+    assert.equal(saves[0].dry_run, true, 'Detection-only policy must be explicit in saved settings')
+    assert.equal(await page.getByRole('checkbox', { name: /允许规则自动封禁|试运行模式/ }).count(), 0,
+      'AI settings must not expose automatic account changes')
     await page.getByRole('button', { name: '增量巡检', exact: true }).click()
     const scanDialog = page.getByRole('dialog', { name: '执行扫描', exact: true })
     assert.match(await scanDialog.innerText(), /矩阵成员/)
     assert.match(await scanDialog.innerText(), /规则窗口\s*1 小时/)
     assert.match(await scanDialog.innerText(), /多号关联回溯\s*7 天/)
+    assert.equal(await scanDialog.getByRole('checkbox', { name: /试运行模式/ }).count(), 0)
+    assert.match(await scanDialog.innerText(), /风险用户与通知/)
     await scanDialog.getByRole('button', { name: '开始扫描', exact: true }).click()
     assert.deepEqual(scans[0], { mode: 'incremental', user_ids: [], dry_run: true })
     const tracked = page.getByRole('region', { name: '扫描任务进度', exact: true })
@@ -316,6 +339,7 @@ try {
     assert.match(await scanDialog.innerText(), /矩阵固定窗口\s*7 天（固定）/)
     await scanDialog.getByRole('button', { name: '开始扫描', exact: true }).click()
     assert.deepEqual(scans[1], { mode: 'matrix', user_ids: [401, 402], dry_run: true, window_start: start, window_end: end, group_id: 'weak-ip-group' })
+    assert.deepEqual(mutations, [], 'AI detection must not submit bans or manual approvals')
     assert.deepEqual(errors, [])
     console.log(`Multi-account UI ${width}px passed: separate AI/rule results, 7-day evidence drilldown, defaults, automatic scope, matrix review states, fixed-window guards, clickable mobile close.`)
     await context.close()
