@@ -184,7 +184,7 @@ func (s *dashboardService) riskBannedUsersHTTP(c *gin.Context) {
 			continue
 		}
 		text := strings.ToLower(strings.Join([]string{
-			strconv.FormatInt(user.ID, 10), user.Username, user.DisplayName, user.Email,
+			strconv.FormatInt(user.ID, 10), user.Username, user.DisplayName, user.Email, user.Remark,
 		}, " "))
 		if needle == "" || strings.Contains(text, needle) {
 			matching[user.ID] = user
