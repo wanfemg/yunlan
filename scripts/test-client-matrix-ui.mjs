@@ -174,7 +174,7 @@ async function verifyNativeClients(page) {
   await clients.waitFor()
   const text = await clients.innerText()
   for (const expected of ['Chrome 131', 'Windows 10', 'Mobile Safari 18', 'iOS 18.1', 'Android 14',
-    '浏览器未识别', '系统未识别', '未记录客户端', '审计 UA 识别', '审计未提供客户端']) {
+    '浏览器未识别', '系统未识别', '未记录客户端', '登录 UA 识别', '审计未提供客户端']) {
     assert.ok(text.includes(expected), `Native client summary omitted ${expected}`)
   }
   assert.ok(!text.includes('已识别 5 台设备'), 'UA records must not become unique physical devices')
