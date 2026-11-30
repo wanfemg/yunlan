@@ -1528,8 +1528,6 @@ func registerRiskControlRoutes(router *gin.Engine, service *dashboardService, ad
 	group.GET("/audit", service.riskHistoryHTTP("audit:"))
 	group.GET("/jobs", service.riskHistoryHTTP("job:"))
 	group.GET("/users/:id/analysis", service.riskUserAnalysisHTTP)
-	group.GET("/users/:id/review", service.riskUserReviewHTTP)
-	group.PUT("/users/:id/review", service.riskSaveUserReviewHTTP)
 	group.POST("/assess", service.riskAssessHTTP)
 	group.POST("/scan", service.riskScanHTTP)
 	group.POST("/jobs/:id/cancel", service.riskCancelScanHTTP)

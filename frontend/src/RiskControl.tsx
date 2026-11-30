@@ -24,7 +24,7 @@ import AccountMatrix from './AccountMatrix'
 import type { MatrixReviewSelection } from './AccountMatrix'
 import RiskNotificationsPanel from './RiskNotificationsPanel'
 import { useIPDetails } from './IPDetailsContext'
-import { defaultReviewRules, MultiAccountBadge, reviewLabels, RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
+import { defaultReviewRules, MultiAccountBadge, RiskRelatedEvidence } from './RiskEvidence'
 import type { BanContext, ManualRiskReview, MultiAccountResult, RelatedRiskEvidence, RiskReviewRules } from './RiskEvidence'
 import './risk-control.css'
 import './risk-ai-scan.css'
@@ -597,7 +597,7 @@ function MultiAccountAssessment({ value, onViewUser }: { value: Assessment; onVi
   </section>
 }
 
-function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved, onUnauthorized }: { value: Assessment; onBan?: () => void; showAI?: boolean; onViewUser?: (id: number, username?: string) => void; onReviewSaved?: (value: ManualRiskReview) => void; onUnauthorized?: () => void }) {
+function AssessmentView({ value, onBan, showAI = true, onViewUser, onUnauthorized }: { value: Assessment; onBan?: () => void; showAI?: boolean; onViewUser?: (id: number, username?: string) => void; onUnauthorized?: () => void }) {
   const f = value.features
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-4">
@@ -643,7 +643,6 @@ function AssessmentView({ value, onBan, showAI = true, onViewUser, onReviewSaved
       {value.ai?.reason && <p className="text-sm leading-relaxed text-muted-foreground">{value.ai.reason}</p>}
       {value.ai?.risk_level && <dl className="rc-detail-grid"><div><dt>模型判断</dt><dd>{value.ai.risk_level}</dd></div><div><dt>模型置信度</dt><dd>{value.ai.confidence == null ? '—' : `${Math.round(value.ai.confidence * 100)}%`}</dd></div><div><dt>模型意见</dt><dd>{actionLabels[value.ai.recommendation ?? ''] ?? value.ai.recommendation ?? '—'}</dd></div></dl>}
     </div>}
-    <RiskReviewPanel userId={value.user_id} assessmentId={value.id} review={value.review} latestReview={value.latest_review} onSaved={onReviewSaved} onUnauthorized={onUnauthorized} />
     {!!value.data_notes?.length && <ul className="rc-data-notes">{[...new Set(value.data_notes.map(dataNote))].map(note => <li key={note}>{note}</li>)}</ul>}
     {value.action_error && <Notice kind="error">{value.action_error}</Notice>}
   </div>
@@ -699,6 +698,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
   const [busy, setBusy] = useState('')
   const operation = useRef<AbortController | null>(null)
   const directBanAttempt = useRef<{ id: number; key: string } | null>(null)
+  const [banConfirm, setBanConfirm] = useState<{ userID: number; username?: string; context?: BanContext } | null>(null)
   const mounted = useRef(true)
   const [userID, setUserID] = useState(() => {
     const initial = new URLSearchParams(window.location.search).get('user_id') ?? ''
@@ -1053,14 +1053,6 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     setSelectedUser({ id, username })
   }
 
-  function reviewSaved(review: ManualRiskReview) {
-    setAssessment(current => current?.id === review.assessment_id ? { ...current, review, latest_review: review } : current)
-    setDetail(current => current?.kind === 'assessments' && current.record.id === review.assessment_id
-      ? { ...current, record: { ...(current.record as Assessment), review, latest_review: review } } : current)
-    setMessage(`复核已保存：${reviewLabels[review.status]}。`)
-    setRevision(value => value + 1)
-  }
-
   function userLink(id?: number, username?: string) {
     return id ? <UserIdentityButton userId={id} username={username} onClick={() => viewUser(id, username)} compact />
       : <span className="text-muted-foreground">—</span>
@@ -1171,6 +1163,12 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       setError('填写一个有效的账号 ID 后再封禁。')
       return
     }
+    setBanConfirm({ userID, context })
+  }
+
+  async function executeBan() {
+    if (UI_PREVIEW_ONLY || !banConfirm) return
+    const { userID, context } = banConfirm
     if (!directBanAttempt.current || directBanAttempt.current.id !== userID) {
       directBanAttempt.current = { id: userID, key: actionKey() }
     }
@@ -1192,6 +1190,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       if (!warning) setMessage(`账号 #${userID} 已封禁。`)
       setRevision(value => value + 1)
     }, true)
+    setBanConfirm(null)
   }
 
   async function submitAction(event: FormEvent) {
@@ -1443,7 +1442,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       return <TableRow key={recordID(item, index)}>
         <TableCell>{userLink(item.user_id, item.username)}<small>{briefID(item.id)}</small></TableCell>
         <TableCell><span className="mr-2 font-mono text-base font-semibold">{item.score}<span className="text-xs font-normal text-muted-foreground">/100</span></span><RiskBadge assessment={item} /></TableCell>
-        <TableCell><span>{count(item.findings?.length ?? 0)} 项规则命中</span>{item.review && <Badge variant={item.review.status === 'false_positive' ? 'success' : 'secondary'} className="ml-2">{reviewLabels[item.review.status]}</Badge>}<small>{actionLabels[item.proposed_action] ?? item.proposed_action}</small></TableCell>
+        <TableCell><span>{count(item.findings?.length ?? 0)} 项规则命中</span><small>{actionLabels[item.proposed_action] ?? item.proposed_action}</small></TableCell>
         <TableCell><Badge variant={item.dry_run ? 'secondary' : 'outline'}>{item.dry_run ? '试运行' : '正式评估'}</Badge><small>AI · {aiLabels[item.ai?.status] ?? item.ai?.status ?? '未调用'}</small></TableCell>
         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{time(item.created_at)}</TableCell>
         <TableCell><Button variant="outline" size="sm" type="button" onClick={() => setDetail({ kind: 'assessments', record: item })}><Eye className="mr-2 h-3.5 w-3.5" />查看证据</Button></TableCell>
@@ -1489,7 +1488,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     if (!detail) return null
     if (detail.kind === 'assessments') {
       const item = detail.record as Assessment
-      return <AssessmentView value={item} onViewUser={viewUser} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(item.user_id, assessmentBanContext(item))} />
+      return <AssessmentView value={item} onViewUser={viewUser} onUnauthorized={onUnauthorized} onBan={() => void directBan(item.user_id, assessmentBanContext(item))} />
     }
     if (detail.kind === 'jobs') {
       const item = detail.record as ScanJob
@@ -1652,7 +1651,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           {!!assessment.categories?.length && <div className="flex flex-wrap gap-1.5">{assessment.categories.map(category => <Badge key={category} variant="outline">{evidenceCategoryLabels[category] ?? category}</Badge>)}</div>}
           <div className="rc-ai-reason"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><span className="rc-verdict-label">AI 分析理由</span><p className="text-sm">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div></div>
         </>}
-        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id, assessmentBanContext(assessment))} />
+        <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id, assessmentBanContext(assessment))} />
       </CardContent>
     </Card>
   }
@@ -1662,13 +1661,14 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     return <TableRow key={item.id || `${item.user_id}:${item.created_at}`}>
       <TableCell>{userLink(item.user_id, item.username)}<small className="mt-1 block text-xs text-muted-foreground">{time(item.created_at)}</small></TableCell>
       <TableCell className="min-w-[210px] max-w-[320px]"><div className="flex flex-wrap gap-1.5"><MultiAccountBadge result={item.ai?.multi_account} pending={!!item.multi_account_evidence?.length && ['pending', 'queued', 'running'].includes(item.ai?.status)} />{item.ai_from_cache || item.ai?.status === 'cached' ? <Badge variant="secondary">缓存复用</Badge> : !item.ai?.multi_account && <Badge variant="secondary">{aiLabels[item.ai?.status] ?? item.ai?.status ?? '未调用'}</Badge>}</div>{item.ai?.multi_account?.reason && <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={item.ai.multi_account.reason}>{item.ai.multi_account.reason}</p>}</TableCell>
-      <TableCell><div className="flex flex-wrap gap-1.5"><RiskBadge assessment={item} />{item.categories?.slice(0, 2).map(category => <Badge key={category} variant="outline" className="max-w-[220px] truncate text-[11px]">{evidenceCategoryLabels[category] ?? category}</Badge>)}{item.review && <Badge variant="secondary">{reviewLabels[item.review.status]}</Badge>}{item.findings.slice(0, 2).map(finding => <Badge key={finding.id} variant="outline" className="max-w-[220px] truncate text-[11px]">{findingLabels[finding.id] ?? finding.id}</Badge>)}</div></TableCell>
+      <TableCell><div className="flex flex-wrap gap-1.5"><RiskBadge assessment={item} />{item.categories?.slice(0, 2).map(category => <Badge key={category} variant="outline" className="max-w-[220px] truncate text-[11px]">{evidenceCategoryLabels[category] ?? category}</Badge>)}{item.findings.slice(0, 2).map(finding => <Badge key={finding.id} variant="outline" className="max-w-[220px] truncate text-[11px]">{findingLabels[finding.id] ?? finding.id}</Badge>)}</div></TableCell>
       <TableCell className="text-right font-mono">{item.score}<span className="text-xs text-muted-foreground"> / 100</span></TableCell>
       <TableCell className="text-right font-mono">{count(item.features.calls)}</TableCell>
       <TableCell className="text-right font-mono">{count(item.features.login_failures)}</TableCell>
       <TableCell className="text-right font-mono">{count(item.features.call_ips.length)}</TableCell>
       <TableCell><div className="flex items-center justify-center gap-1">
         <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-primary" title="查看检测证据" aria-label={`查看账号 ${item.user_id} 的检测证据`} onClick={() => setDetail({ kind: 'assessments', record: item })}><Eye className="h-4 w-4" /></Button>
+        <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-destructive" title="封禁账号" aria-label={`封禁账号 ${item.user_id}`} disabled={mutationBlocked || item.whitelisted} onClick={() => directBan(item.user_id, assessmentBanContext(item))}><ShieldBan className="h-4 w-4" /></Button>
         <Button variant="ghost" size="icon" type="button" className="h-8 w-8 text-destructive" title={config?.ai.enabled ? '发起 AI 审核' : '发起规则评估'} aria-label={`评估账号 ${item.user_id}`} disabled={mutationBlocked} onClick={() => void analyze(true, item.user_id)}>{busy === 'assess' && userID === String(item.user_id) ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ShieldAlert className="h-4 w-4" />}</Button>
       </div></TableCell>
     </TableRow>
@@ -1794,6 +1794,18 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
           <Button variant={actionDialog.kind === 'ban' ? 'destructive' : 'default'} type="submit" disabled={mutationBlocked || !reason.trim()}>{busy === 'action' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}确认{actionDialog.kind === 'ban' ? '封禁' : actionDialog.kind === 'release' ? '解除' : '核对'}</Button>
         </div>
       </form>
+    </AdminDialog>}
+
+    {banConfirm && <AdminDialog title="确认封禁账号" onClose={() => { if (!uiBusy) setBanConfirm(null) }}>
+      <div className="rc-dialog-form">
+        <Notice kind="warning">封禁后该账号将无法登录和调用，账号状态与用户备注会同步写入 NewAPI 并记录本站审计。</Notice>
+        <p className="text-sm leading-relaxed">确认立即封禁账号 <strong>#{banConfirm.userID}</strong>？</p>
+        {banConfirm.context && <p className="whitespace-pre-wrap rounded-lg border bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">{directBanNote(banConfirm.context)}</p>}
+        <div className="rc-dialog-actions">
+          <Button variant="ghost" type="button" disabled={uiBusy} onClick={() => setBanConfirm(null)}>取消</Button>
+          <Button variant="destructive" type="button" disabled={mutationBlocked} onClick={() => void executeBan()}>{busy === 'action' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <ShieldBan className="mr-2 h-4 w-4" />}确认封禁</Button>
+        </div>
+      </div>
     </AdminDialog>}
 
     {noteDialog && <AdminDialog title={`NewAPI 用户备注 · #${noteDialog.user_id}`} onClose={() => { if (!uiBusy) setNoteDialog(null) }}>

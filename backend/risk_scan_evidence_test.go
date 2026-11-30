@@ -445,50 +445,6 @@ func TestRiskPreparedGlobalFaultContextFlowsThroughExplicitAssessmentHTTP(t *tes
 	h.noDispatch()
 }
 
-func TestRiskPreparedNewEvidenceReopensReviewedCandidateAndNotificationHTTP(t *testing.T) {
-	h := newRiskLinkageHarness(t)
-	database := &riskEvidenceTestDatabase{
-		users: []managedUserRecord{{ID: 101, Username: "fixture", Status: 1, Role: 1}},
-	}
-	db := sql.OpenDB(riskEvidenceTestConnector{state: database})
-	t.Cleanup(func() { _ = db.Close() })
-	h.service.management = queryDB{db: db, driver: "postgres"}
-	h.seedBurst()
-	high := h.assess("high")
-	h.call(http.MethodPut, "/api/risk/users/101/review", map[string]any{
-		"assessment_id": high.ID, "status": "false_positive", "reason": "verified shared enterprise gateway",
-	}, http.StatusOK)
-	h.now++
-	h.assess("high")
-	var candidates struct {
-		Items []riskAssessment `json:"items"`
-		Total int              `json:"total"`
-	}
-	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/candidates", nil, http.StatusOK), &candidates)
-	if candidates.Total != 0 {
-		t.Fatalf("same-evidence manual false positive returned to the candidate queue: %+v", candidates.Items)
-	}
-	if err := h.service.network.Add(t.Context(), networkEvent{
-		ID: "changed-account-evidence", Source: networkSourceCall, UserID: 101, TokenID: 7,
-		OccurredAt: h.now - 10, IP: "8.8.8.1", Result: "success",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.now++
-	changed := h.assess("high")
-	if changed.Review != nil || changed.LatestReview == nil || changed.LatestReview.Status != "false_positive" {
-		t.Fatal("new evidence incorrectly inherited the previous false-positive decision")
-	}
-	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/candidates", nil, http.StatusOK), &candidates)
-	if candidates.Total != 1 || len(candidates.Items) != 1 || candidates.Items[0].ID != changed.ID {
-		t.Fatalf("new evidence failed to reopen its current candidate: %+v", candidates)
-	}
-	h.now += 46
-	if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[需处置]") {
-		t.Fatalf("new candidate did not produce a fresh risk notification: %s", message.Markdown.Title)
-	}
-}
-
 func TestRiskPreparedConcurrentReadersKeepExactCountsAndPresentationCaps(t *testing.T) {
 	service := riskTestService()
 	service.config.NetworkHistoryComplete = true

@@ -236,45 +236,6 @@ func (h *riskLinkageHarness) noDispatch() {
 	}
 }
 
-func TestRiskLinkageAssessmentReviewAndFreshLowWithdrawQueuedAlerts(t *testing.T) {
-	h := newRiskLinkageHarness(t)
-	h.seedBurst()
-	high := h.assess("high")
-	var history struct {
-		Items []struct {
-			State string `json:"state"`
-		} `json:"items"`
-	}
-	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/notifications/history", nil, http.StatusOK), &history)
-	if len(history.Items) != 1 || history.Items[0].State != "pending" {
-		t.Fatalf("saved high assessment did not queue a risk alert: %+v", history.Items)
-	}
-	h.call(http.MethodPut, "/api/risk/users/101/review", map[string]any{
-		"assessment_id": high.ID, "status": "false_positive", "reason": "reviewed enterprise traffic",
-	}, http.StatusOK)
-	var saved struct {
-		Items []riskAssessment `json:"items"`
-	}
-	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/assessments", nil, http.StatusOK), &saved)
-	if len(saved.Items) != 1 || saved.Items[0].Review == nil || saved.Items[0].Review.Status != "false_positive" {
-		t.Fatalf("owner review did not persist on its assessment: %+v", saved.Items)
-	}
-	h.now++
-	sameEvidence := h.assess("high")
-	if sameEvidence.Review == nil || sameEvidence.Review.Status != "false_positive" ||
-		sameEvidence.Review.AssessmentID != high.ID {
-		t.Fatalf("same-evidence assessment dropped its existing manual review: %+v", sameEvidence.Review)
-	}
-	h.now += 120
-	h.assess("low")
-	h.now += 46
-	h.noDispatch()
-	riskLinkageDecode(t, h.call(http.MethodGet, "/api/risk/notifications/history", nil, http.StatusOK), &history)
-	if len(history.Items) != 1 || history.Items[0].State != "skipped" {
-		t.Fatalf("review exclusion or latest low left old risk deliverable: %+v", history.Items)
-	}
-}
-
 func TestRiskLinkageDetectionThresholdChangeWithdrawsObsoleteAlert(t *testing.T) {
 	h := newRiskLinkageHarness(t)
 	config := h.seedBurst()

@@ -492,53 +492,6 @@ func TestRiskScanPolicyChangeCancelsInFlightResult(t *testing.T) {
 	}
 }
 
-func TestRiskManualDeepResultKeepsConcurrentFalsePositiveReview(t *testing.T) {
-	service := riskTestService()
-	config, _, _ := seedRiskScanAccounts(t, service, 1)
-	started, release := make(chan struct{}), make(chan struct{})
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		close(started)
-		<-release
-		riskAIExecutionEnvelope(w, map[string]any{
-			"risk_level": "high", "confidence": .9, "evidence_ids": []string{"token_fanout_with_burst"},
-			"reason": "Review supplied evidence", "recommendation": "review",
-		})
-	}))
-	defer provider.Close()
-	var released sync.Once
-	defer released.Do(func() { close(release) })
-	config.AI.Enabled, config.AI.BaseURL, config.AI.APIKey, config.AI.Model = true, provider.URL, "fixture-key", "fixture-model"
-	if err := service.risk.put(t.Context(), "config", config); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := service.assessRiskUser(t.Context(), 101, config, "manual-review-race", service.now().Unix())
-		done <- err
-	}()
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("manual AI did not start")
-	}
-	riskScanTestHTTP(t, service, http.MethodPut, "/api/risk/users/101/review", map[string]any{
-		"assessment_id": "manual-review-race", "status": "false_positive", "reason": "Verified expected enterprise traffic",
-	}, http.StatusOK)
-	released.Do(func() { close(release) })
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	var assessment riskAssessment
-	if _, err := service.risk.get(t.Context(), "assessment:manual-review-race", &assessment); err != nil {
-		t.Fatal(err)
-	}
-	if assessment.Review == nil || assessment.Review.Status != "false_positive" ||
-		assessment.AutoEligible || assessment.ProposedAction != "observe" {
-		t.Fatalf("AI completion overwrote human feedback: %+v", assessment)
-	}
-}
-
 func TestRiskScanRecoversVerifiedActionBeforeUserCheckpoint(t *testing.T) {
 	service := riskTestService()
 	config, ids, _ := seedRiskScanAccounts(t, service, 1)

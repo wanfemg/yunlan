@@ -122,10 +122,6 @@ export type ManualRiskReview = {
   created_at: number
 }
 
-export const reviewLabels: Record<ManualRiskReview['status'], string> = {
-  pending: '待复核', confirmed: '已核实', false_positive: '误报', watching: '待观察',
-}
-
 function isIPLiteral(value: string) {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return value.split('.').every(part => Number(part) <= 255)
   if (!value.includes(':')) return false
@@ -164,68 +160,5 @@ export function RiskRelatedEvidence({ evidence, truncated, onViewUser, range, ti
       {item.truncated && <p className="mt-2 text-xs text-amber-600">显示其中 {item.user_ids.length} 个账号，总人数为完整统计。</p>}
     </article>)}</div> : <p className="text-xs leading-relaxed text-muted-foreground">当前范围未观测到共享登录 IP、调用 IP、令牌或历史浏览器关联；历史缺失不代表安全，User-Agent 不作为设备标识。</p>}
     {truncated && <Notice kind="warning">关联组达到展示上限，规则计算使用全部关联组。</Notice>}
-  </section>
-}
-
-export function RiskReviewPanel({ userId, assessmentId, review, latestReview, disabled, onSaved, onUnauthorized }: {
-  userId: number
-  assessmentId?: string
-  review?: ManualRiskReview
-  latestReview?: ManualRiskReview
-  disabled?: boolean
-  onSaved?: (value: ManualRiskReview) => void
-  onUnauthorized?: () => void
-}) {
-  const current = review ?? (latestReview?.assessment_id === assessmentId ? latestReview : undefined)
-  const [saved, setSaved] = useState(current)
-  const [status, setStatus] = useState<ManualRiskReview['status']>(current?.status ?? 'watching')
-  const [reason, setReason] = useState(current?.reason ?? '')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const operation = useRef<AbortController | null>(null)
-  useEffect(() => {
-    setSaved(current)
-    setStatus(current?.status ?? 'watching')
-    setReason(current?.reason ?? '')
-    setError('')
-    setBusy(false)
-    return () => {
-      operation.current?.abort()
-      operation.current = null
-    }
-  }, [userId, assessmentId, current?.id])
-
-  async function save() {
-    if (!assessmentId || operation.current || UI_PREVIEW_ONLY) return
-    const controller = new AbortController()
-    operation.current = controller
-    setBusy(true)
-    setError('')
-    try {
-      const value = await requestJSON<ManualRiskReview>(`/api/risk/users/${userId}/review`, {
-        method: 'PUT', body: JSON.stringify({ assessment_id: assessmentId, status, reason: reason.trim() }),
-      }, controller.signal)
-      if (controller.signal.aborted) return
-      setSaved(value)
-      onSaved?.(value)
-    } catch (cause) {
-      if (controller.signal.aborted) return
-      setError(cause instanceof Error ? cause.message : '复核结果保存失败。')
-      if (cause instanceof ApiError && cause.status === 401) onUnauthorized?.()
-    } finally {
-      if (operation.current === controller) operation.current = null
-      if (!controller.signal.aborted) setBusy(false)
-    }
-  }
-
-  return <section className="rc-manual-review space-y-3 rounded-xl border bg-muted/10 p-4">
-    <div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-semibold">人工复核与误报反馈</h4>{saved && <Badge variant={saved.status === 'false_positive' ? 'success' : 'secondary'}>{reviewLabels[saved.status]}</Badge>}</div>
-    {saved && <p className="text-xs text-muted-foreground">最近保存于 {new Date(saved.created_at * 1000).toLocaleString('zh-CN')} · {saved.operator}</p>}
-    {latestReview && latestReview.assessment_id !== assessmentId && !saved && <div className="rounded-lg border bg-background/60 p-3 text-xs leading-relaxed"><strong>上一评估：{reviewLabels[latestReview.status]}</strong><p className="mt-1 text-muted-foreground">{latestReview.reason}</p><p className="mt-1 text-muted-foreground">该结论对应另一条评估，不会自动覆盖当前证据。</p></div>}
-    {assessmentId ? <>
-      <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]"><label className="rc-field"><span>复核结论</span><Select disabled={busy || disabled} value={status} onChange={event => setStatus(event.target.value as ManualRiskReview['status'])}>{Object.entries(reviewLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</Select></label><label className="rc-field"><span>判断理由</span><textarea className="rc-textarea" rows={3} maxLength={1000} disabled={busy || disabled} placeholder="记录核实证据、正常业务解释或继续观察的原因" value={reason} onChange={event => setReason(event.target.value)} /></label></div>
-      {error && <Notice kind="error">{error}</Notice>}
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="max-w-xl text-xs leading-relaxed text-muted-foreground">结果保存到管理数据库和审计日志。误报仅移出本次评估的可疑队列；后续新证据仍会重新检测，账号状态不变。</p><Button size="sm" type="button" disabled={busy || disabled || UI_PREVIEW_ONLY || reason.trim().length < 2} onClick={() => void save()}>{busy ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}保存复核</Button></div>
-    </> : <p className="text-xs leading-relaxed text-muted-foreground">当前为即时规则分析。到 AI 审核中发起并保存账号评估后，记录核实、误报或待观察结论。</p>}
   </section>
 }

@@ -79,6 +79,10 @@ try {
     await banButton.waitFor()
     if (width === 1440) {
       await banButton.click()
+      const confirmDialog = page.getByRole('dialog', { name: '确认封禁账号', exact: true })
+      await confirmDialog.getByText('确认立即封禁账号', { exact: false }).waitFor()
+      assert.equal(actionPosts.length, 0, 'Ban confirmation must open before any action POST')
+      await confirmDialog.getByRole('button', { name: '确认封禁', exact: true }).click()
       await page.waitForTimeout(250)
       assert.equal(actionPosts.length, 1, 'One matrix ban click must issue one action POST')
       const posted = actionPosts[0]

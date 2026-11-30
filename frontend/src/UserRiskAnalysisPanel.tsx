@@ -7,7 +7,7 @@ import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table'
 import { ScrollRegion } from './components/ScrollRegion'
-import { RiskRelatedEvidence, RiskReviewPanel } from './RiskEvidence'
+import { RiskRelatedEvidence } from './RiskEvidence'
 import type { ManualRiskReview, RelatedRiskEvidence } from './RiskEvidence'
 import { useIPDetails } from './IPDetailsContext'
 
@@ -401,7 +401,6 @@ export default function UserRiskAnalysisPanel({
           <div><dt className="text-muted-foreground">模型意见</dt><dd className="mt-1">{actionLabels[analysis.ai.recommendation ?? ''] ?? analysis.ai.recommendation ?? '—'}</dd></div>
         </dl>}
       </section>
-      <RiskReviewPanel userId={userId} assessmentId={analysis.id} review={analysis.review} latestReview={analysis.latest_review} onUnauthorized={onUnauthorized} onSaved={() => setRevision(value => value + 1)} />
       {notes.length > 0 && <details className="border-t pt-3">
         <summary className="cursor-pointer text-xs text-muted-foreground">数据说明</summary>
         <ul className="mt-3 list-disc space-y-1 pl-5 text-xs leading-relaxed text-muted-foreground">{notes.map(note => <li key={note}>{note}</li>)}</ul>

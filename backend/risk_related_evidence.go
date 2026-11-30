@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/gin-gonic/gin"
 )
 
 // These rules enrich the manual review queue. They never grant automatic
@@ -520,109 +518,6 @@ func (store *riskControlStore) userReview(ctx context.Context, id int64) (*riskR
 		return nil, err
 	}
 	return &record, nil
-}
-
-func (s *dashboardService) riskUserReviewHTTP(c *gin.Context) {
-	id, err := riskUserID(c.Param("id"))
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	if _, err := s.riskModule().user(c.Request.Context(), id); err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	review, err := s.riskModule().userReview(c.Request.Context(), id)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": review})
-}
-
-func (s *dashboardService) riskSaveUserReviewHTTP(c *gin.Context) {
-	id, err := riskUserID(c.Param("id"))
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	var input struct {
-		AssessmentID string `json:"assessment_id"`
-		Status       string `json:"status"`
-		Reason       string `json:"reason"`
-	}
-	if err := decodeRiskJSON(c, &input); err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	input.Reason = strings.TrimSpace(input.Reason)
-	if (input.Status != "pending" && input.Status != "confirmed" && input.Status != "false_positive" && input.Status != "watching") ||
-		utf8.RuneCountInString(input.Reason) < 2 || utf8.RuneCountInString(input.Reason) > 1000 ||
-		len(input.AssessmentID) == 0 || len(input.AssessmentID) > 200 {
-		riskHTTPError(c, riskFailure(http.StatusBadRequest, "复核状态无效；请选择已保存的账号评估，并填写 2 至 1000 字理由。"))
-		return
-	}
-	store := s.riskModule()
-	owner, recordKey := riskID("review"), "review:user:"+strconv.FormatInt(id, 10)
-	// Serialize feedback with account actions, so a saved false-positive review
-	// cannot race an automatic action using the same assessment.
-	leaseKey := "user:" + strconv.FormatInt(id, 10)
-	acquired, err := store.acquire(c.Request.Context(), leaseKey, owner, 30)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	if !acquired {
-		riskHTTPError(c, riskFailure(http.StatusConflict, "该账号的复核结果正在更新，稍后重试。"))
-		return
-	}
-	defer store.release(context.Background(), leaseKey, owner)
-	if _, err := store.user(c.Request.Context(), id); err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	var assessment riskAssessment
-	found, err := store.get(c.Request.Context(), "assessment:"+input.AssessmentID, &assessment)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	if !found || assessment.UserID != id {
-		riskHTTPError(c, riskFailure(http.StatusBadRequest, "账号评估不存在或不属于当前用户。"))
-		return
-	}
-	previous, err := store.userReview(c.Request.Context(), id)
-	if err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	record := riskReviewRecord{ID: riskID("review"), UserID: id, AssessmentID: assessment.ID,
-		Status: input.Status, Reason: input.Reason, Operator: "admin",
-		RuleVersion: assessment.RuleVersion, DetectionRevision: assessment.DetectionRevision,
-		RulesFingerprint: assessment.RulesFingerprint, CreatedAt: store.now().Unix()}
-	assessment.Review = &record
-	auditID := riskID("audit")
-	records := map[string]any{
-		recordKey: record, "review:record:" + record.ID: record,
-		"assessment:" + assessment.ID: assessment,
-		"audit:" + auditID: map[string]any{
-			"id": auditID, "event": "manual_review_saved", "user_id": id,
-			"assessment_id": assessment.ID, "state": record.Status, "previous_review": previous,
-			"reason": record.Reason, "operator": record.Operator, "created_at": record.CreatedAt,
-			"rule_version": record.RuleVersion, "detection_revision": record.DetectionRevision,
-		},
-	}
-	if err := store.putMany(c.Request.Context(), records); err != nil {
-		riskHTTPError(c, err)
-		return
-	}
-	if record.Status == "false_positive" {
-		event := assessmentRiskNotification(assessment)
-		event.ID = "assessment-review:" + record.ID
-		event.OccurredAt = record.CreatedAt
-		s.notifyRiskEvent(c.Request.Context(), event)
-	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": record})
 }
 
 // Read-only analyses show the most recent review as context. An assessment's
