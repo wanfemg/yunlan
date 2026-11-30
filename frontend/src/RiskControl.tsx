@@ -1599,6 +1599,23 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
 
   function renderAssessmentResult() {
     if (!assessment || assessment.user_id !== Number(userID)) return null
+    const aiResult = assessment.ai
+    const multi = aiResult?.multi_account
+    const conclusionText = multi?.verdict === 'suspected' ? '疑似一人多号'
+      : multi?.verdict === 'insufficient' ? '证据不足，待复核'
+        : multi?.verdict === 'not_suspected' ? '本次证据未支持'
+          : aiResult?.risk_level === 'high' ? '高风险'
+            : aiResult?.risk_level === 'medium' ? '需复核'
+              : aiResult?.risk_level === 'low' ? '未见高分规则' : '—'
+    const recommendationText = multi?.verdict === 'suspected' ? '人工复核'
+      : multi?.verdict === 'insufficient' ? '补充证据后复核'
+        : actionLabels[aiResult?.recommendation ?? ''] ?? aiResult?.recommendation ?? '—'
+    const confidenceText = (multi?.confidence ?? aiResult?.confidence) == null ? '—'
+      : `${Math.round((multi?.confidence ?? aiResult!.confidence!) * 100)}%`
+    const verdictTone = multi?.verdict === 'suspected' ? 'suspected'
+      : multi?.verdict === 'insufficient' ? 'insufficient'
+        : multi?.verdict === 'not_suspected' ? 'clear'
+          : aiResult?.risk_level === 'high' ? 'suspected' : ''
     return <Card className="border-2 border-primary/20 shadow-lg">
       <CardHeader className="border-b bg-primary/5 pb-3">
         <div className="flex items-center justify-between gap-3">
@@ -1609,12 +1626,15 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
       <CardContent className="space-y-5 p-4">
         <div className="flex flex-wrap items-center gap-3 text-sm" role="group" aria-label="当前评估账号"><span className="text-muted-foreground">账号</span>{userLink(assessment.user_id, assessment.username)}<Badge variant="secondary">{aiLabels[assessment.ai?.status] ?? assessment.ai?.status ?? '未调用'}</Badge></div>
         {assessmentUsesAI && <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{assessment.ai?.multi_account?.verdict === 'suspected' ? '疑似一人多号' : assessment.ai?.multi_account?.verdict === 'insufficient' ? '证据不足，待复核' : assessment.ai?.multi_account?.verdict === 'not_suspected' ? '本次证据未支持' : assessment.ai?.risk_level === 'high' ? '高风险' : assessment.ai?.risk_level === 'medium' ? '需复核' : assessment.ai?.risk_level === 'low' ? '未见高分规则' : '—'}</div><div className="mt-1 text-xs text-muted-foreground">{assessment.ai?.multi_account ? 'AI 多号复核结论' : 'AI 规则证据判断'}</div></div>
-            <div className="rounded-lg border p-3 text-center"><div className="text-2xl font-bold">{(assessment.ai?.multi_account?.confidence ?? assessment.ai?.confidence) == null ? '—' : `${Math.round((assessment.ai.multi_account?.confidence ?? assessment.ai.confidence!) * 100)}%`}</div><div className="mt-1 text-xs text-muted-foreground">置信度</div></div>
-            <div className="rounded-lg border p-3 text-center"><div className="text-xl font-bold">{assessment.ai?.multi_account?.verdict === 'suspected' ? '人工复核' : assessment.ai?.multi_account?.verdict === 'insufficient' ? '补充证据后复核' : actionLabels[assessment.ai?.recommendation ?? ''] ?? assessment.ai?.recommendation ?? '—'}</div><div className="mt-1 text-xs text-muted-foreground">AI 意见</div></div>
+          <div className="rc-verdict-grid">
+            <div className={`rc-verdict${verdictTone ? ` rc-verdict--${verdictTone}` : ''}`}>
+              <span className="rc-verdict-value">{conclusionText}</span>
+              <span className="rc-verdict-label">{multi ? 'AI 多号复核结论' : 'AI 规则证据判断'}</span>
+            </div>
+            <div className="rc-verdict"><span className="rc-verdict-value">{confidenceText}</span><span className="rc-verdict-label">置信度</span></div>
+            <div className="rc-verdict"><span className="rc-verdict-value">{recommendationText}</span><span className="rc-verdict-label">AI 意见</span></div>
           </div>
-          <div className="rounded-lg border bg-muted/30 p-3"><div className="mb-1 text-xs text-muted-foreground">AI 分析理由</div><p className="text-sm leading-relaxed">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div>
+          <div className="rc-ai-reason"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><span className="rc-verdict-label">AI 分析理由</span><p className="text-sm">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div></div>
         </>}
         <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id, assessmentBanContext(assessment))} />
       </CardContent>
