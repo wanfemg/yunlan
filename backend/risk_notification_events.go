@@ -426,14 +426,14 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 	lines := []string{}
 	switch kind {
 	case "assessment":
-		prefix := "风险待复核"
+		prefix := "需人工复核"
 		accounts := map[int64]bool{}
 		for _, event := range events {
 			if event.UserID <= 0 || event.Level != "medium" && event.Level != "high" {
 				return riskNotificationMessage{}, errors.New("risk digest needs medium or high accounts")
 			}
 			if event.Level == "high" {
-				prefix = "高风险待复核"
+				prefix = "需处置"
 			}
 			accounts[event.UserID] = true
 		}
@@ -448,9 +448,9 @@ func renderRiskNotification(config riskNotificationConfig, events []riskNotifica
 				continue
 			}
 			shown[event.UserID] = true
-			level := "中风险"
+			level := "需复核"
 			if event.Level == "high" {
-				level = "高风险"
+				level = "需处置"
 			}
 			reasons := []string{}
 			for _, id := range event.FindingIDs {

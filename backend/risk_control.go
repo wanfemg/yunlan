@@ -975,6 +975,8 @@ type riskAssessment struct {
 	Findings                      []riskFinding              `json:"findings"`
 	Score                         int                        `json:"score"`
 	Level                         string                     `json:"level"`
+	Disposition                   string                     `json:"disposition"`
+	Categories                    []string                   `json:"categories,omitempty"`
 	ProposedAction                string                     `json:"proposed_action"`
 	AutoEligible                  bool                       `json:"auto_eligible"`
 	Whitelisted                   bool                       `json:"whitelisted"`
@@ -1026,7 +1028,7 @@ func riskWhitelisted(config riskConfig, id int64) bool {
 
 // Bump when changing scoring semantics. Old assessments stay visible, but may
 // not authorize a new automatic action when a saved scan resumes.
-const riskDetectionRevision = 7
+const riskDetectionRevision = 8
 
 func evaluateRiskEvents(userID int64, start, end int64, config riskConfig, events []networkEvent) riskAssessment {
 	result := riskAssessment{

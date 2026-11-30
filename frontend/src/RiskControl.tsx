@@ -128,6 +128,8 @@ type Assessment = {
   findings: Finding[]
   score: number
   level: string
+  disposition?: string
+  categories?: string[]
   proposed_action: string
   auto_eligible: boolean
   whitelisted: boolean
@@ -421,11 +423,26 @@ function RemarkStatus({ sync }: { sync?: RemarkSync }) {
     {sync.state === 'synced' ? '用户备注已同步' : sync.state === 'failed' ? '用户备注未同步' : '用户备注待同步'}
   </Badge>
 }
+const dispositionLabels: Record<string, string> = {
+  action_required: '需处置', review: '需人工复核', observe: '仅记录', excluded: '已排除',
+}
+const dispositionVariants: Record<string, 'destructive' | 'warning' | 'success' | 'secondary'> = {
+  action_required: 'destructive', review: 'warning', observe: 'secondary', excluded: 'success',
+}
+const evidenceCategoryLabels: Record<string, string> = {
+  multi_account: '一人多号', login_abuse: '登录异常', call_abuse: '调用异常',
+  call_quality: '调用质量', account_abuse: '账号尝试',
+}
+function dispositionFor(assessment: Assessment) {
+  if (assessment.disposition) return assessment.disposition
+  if (assessment.whitelisted) return 'excluded'
+  return ''
+}
 function RiskBadge({ assessment }: { assessment: Assessment }) {
-  const level = assessment.level
-  return <Badge variant={level === 'high' ? 'destructive' : level === 'medium' ? 'warning' : 'secondary'}>
-    {level === 'high' ? '重点关注' : level === 'medium' ? '需要复核' : level === 'low' ? '未命中高分规则' : '待确认'}
-  </Badge>
+  const disposition = dispositionFor(assessment)
+  const label = dispositionLabels[disposition]
+  if (!label) return <Badge variant="secondary">待确认</Badge>
+  return <Badge variant={dispositionVariants[disposition] ?? 'secondary'}>{label}</Badge>
 }
 function ReviewMetric({ label, value, icon: Icon, tone }: {
   label: string; value: string; icon: typeof Activity; tone: 'neutral' | 'green' | 'blue' | 'red' | 'amber'
@@ -1604,9 +1621,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     const conclusionText = multi?.verdict === 'suspected' ? '疑似一人多号'
       : multi?.verdict === 'insufficient' ? '证据不足，待复核'
         : multi?.verdict === 'not_suspected' ? '本次证据未支持'
-          : aiResult?.risk_level === 'high' ? '高风险'
-            : aiResult?.risk_level === 'medium' ? '需复核'
-              : aiResult?.risk_level === 'low' ? '未见高分规则' : '—'
+          : dispositionLabels[dispositionFor(assessment)] ?? '—'
     const recommendationText = multi?.verdict === 'suspected' ? '人工复核'
       : multi?.verdict === 'insufficient' ? '补充证据后复核'
         : actionLabels[aiResult?.recommendation ?? ''] ?? aiResult?.recommendation ?? '—'
@@ -1615,7 +1630,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     const verdictTone = multi?.verdict === 'suspected' ? 'suspected'
       : multi?.verdict === 'insufficient' ? 'insufficient'
         : multi?.verdict === 'not_suspected' ? 'clear'
-          : aiResult?.risk_level === 'high' ? 'suspected' : ''
+          : dispositionFor(assessment) === 'action_required' ? 'suspected' : ''
     return <Card className="border-2 border-primary/20 shadow-lg">
       <CardHeader className="border-b bg-primary/5 pb-3">
         <div className="flex items-center justify-between gap-3">
@@ -1634,6 +1649,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
             <div className="rc-verdict"><span className="rc-verdict-value">{confidenceText}</span><span className="rc-verdict-label">置信度</span></div>
             <div className="rc-verdict"><span className="rc-verdict-value">{recommendationText}</span><span className="rc-verdict-label">AI 意见</span></div>
           </div>
+          {!!assessment.categories?.length && <div className="flex flex-wrap gap-1.5">{assessment.categories.map(category => <Badge key={category} variant="outline">{evidenceCategoryLabels[category] ?? category}</Badge>)}</div>}
           <div className="rc-ai-reason"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><span className="rc-verdict-label">AI 分析理由</span><p className="text-sm">{assessment.ai?.multi_account?.reason || assessment.ai?.reason || (assessment.ai?.status === 'disabled' ? 'AI 辅助审核未启用，本次记录为规则评估。' : '尚无模型分析理由。')}</p></div></div>
         </>}
         <AssessmentView value={assessment} onViewUser={viewUser} showAI={!assessmentUsesAI} onReviewSaved={reviewSaved} onUnauthorized={onUnauthorized} onBan={() => void directBan(assessment.user_id, assessmentBanContext(assessment))} />
@@ -1646,7 +1662,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
     return <TableRow key={item.id || `${item.user_id}:${item.created_at}`}>
       <TableCell>{userLink(item.user_id, item.username)}<small className="mt-1 block text-xs text-muted-foreground">{time(item.created_at)}</small></TableCell>
       <TableCell className="min-w-[210px] max-w-[320px]"><div className="flex flex-wrap gap-1.5"><MultiAccountBadge result={item.ai?.multi_account} pending={!!item.multi_account_evidence?.length && ['pending', 'queued', 'running'].includes(item.ai?.status)} />{item.ai_from_cache || item.ai?.status === 'cached' ? <Badge variant="secondary">缓存复用</Badge> : !item.ai?.multi_account && <Badge variant="secondary">{aiLabels[item.ai?.status] ?? item.ai?.status ?? '未调用'}</Badge>}</div>{item.ai?.multi_account?.reason && <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={item.ai.multi_account.reason}>{item.ai.multi_account.reason}</p>}</TableCell>
-      <TableCell><div className="flex flex-wrap gap-1.5"><RiskBadge assessment={item} />{item.review && <Badge variant="secondary">{reviewLabels[item.review.status]}</Badge>}{item.findings.slice(0, 2).map(finding => <Badge key={finding.id} variant="outline" className="max-w-[220px] truncate text-[11px]">{findingLabels[finding.id] ?? finding.id}</Badge>)}</div></TableCell>
+      <TableCell><div className="flex flex-wrap gap-1.5"><RiskBadge assessment={item} />{item.categories?.slice(0, 2).map(category => <Badge key={category} variant="outline" className="max-w-[220px] truncate text-[11px]">{evidenceCategoryLabels[category] ?? category}</Badge>)}{item.review && <Badge variant="secondary">{reviewLabels[item.review.status]}</Badge>}{item.findings.slice(0, 2).map(finding => <Badge key={finding.id} variant="outline" className="max-w-[220px] truncate text-[11px]">{findingLabels[finding.id] ?? finding.id}</Badge>)}</div></TableCell>
       <TableCell className="text-right font-mono">{item.score}<span className="text-xs text-muted-foreground"> / 100</span></TableCell>
       <TableCell className="text-right font-mono">{count(item.features.calls)}</TableCell>
       <TableCell className="text-right font-mono">{count(item.features.login_failures)}</TableCell>
@@ -1725,7 +1741,7 @@ export default function RiskControl({ tokenVersion = 0, quotaPerUnit = 500000, o
         <form onSubmit={submitConfig}>{renderAIConfigPanel()}</form>
         <div className="rc-ai-status rounded-lg border border-blue-100 bg-blue-50/80 p-4 dark:border-blue-900 dark:bg-blue-950/20"><div className="flex min-w-0 items-start gap-3"><div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300"><ShieldCheck className="h-4 w-4" /></div><div className="min-w-0 text-sm"><div className="flex flex-wrap items-center gap-2 font-semibold">当前状态<Badge variant={config?.dry_run ? 'warning' : 'outline'}>{reviewMode}</Badge><Badge variant="outline">{config?.ai.enabled ? 'AI 辅助审核' : '规则审核'}</Badge></div><p className="mt-1 text-xs leading-relaxed text-muted-foreground">上次扫描：{time(latestJob?.created_at)} · {config?.enabled ? `每 ${config.scan_interval_seconds} 秒自动执行${nextScanAt ? ` · 上次计划对应下次时间 ${time(nextScanAt)}` : ''}` : '定时扫描已关闭，可手动扫描'}</p></div></div><div className="rc-ai-status-actions flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" type="button" title="编辑账号白名单" onClick={() => { setConfigExpanded(true); setFocusWhitelist(true) }}><ShieldCheck className="mr-2 h-4 w-4" />白名单（{config ? config.whitelist.length : '—'}）</Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="刷新可疑用户列表" aria-label="刷新可疑用户列表" disabled={mutationBlocked || candidateLoading} onClick={() => setRevision(value => value + 1)}><RefreshCw className={`h-4 w-4 ${candidateLoading ? 'animate-spin' : ''}`} /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="全范围规则检查" aria-label="全范围规则检查" disabled={mutationBlocked || !config} onClick={() => openScan('rules')}><FileSearch className="h-4 w-4" /></Button><Button variant="outline" size="icon" className="h-8 w-8" type="button" title="指定账号深度复核" aria-label="指定账号深度复核" disabled={mutationBlocked || !config} onClick={() => openScan('deep')}><ShieldAlert className="h-4 w-4" /></Button><Button size="sm" type="button" disabled={uiBusy || !UI_PREVIEW_ONLY && !config} onClick={() => openScan()}>{busy === 'scan' ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Activity className="mr-2 h-4 w-4" />}增量巡检</Button></div></div>
         <div className="rc-multi-account-summary" aria-label="一人多号检测状态"><strong>一人多号检测 <Badge variant={config?.multi_account_enabled === false ? 'secondary' : 'outline'}>{!config ? '未读取' : config.multi_account_enabled === false ? '已关闭' : '自动纳入巡检'}</Badge></strong><span>关联回溯 {config ? duration(config.multi_account_window_seconds || 604800) : '—'}</span><span>规则窗口 {config ? duration(config.window_seconds) : '—'}</span><p>{config?.multi_account_enabled === false ? '当前策略未自动复核矩阵关联。' : '共享 IP 关联会进入多号复核范围；证据未变时复用有效结果。'}{config && !config.ai.enabled ? ' AI 未启用，当前不会调用模型。' : ''}</p></div>
-        <Card className="min-w-0 overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">可疑用户列表</CardTitle><p className="text-xs leading-relaxed text-muted-foreground">最近 7 天、当前规则版本的最新评估：包含 AI 疑似一人多号及规则中高风险账号，多号判断不要求规则高分。矩阵中的待扫、证据不足或未支持多号判断单独保留；管理员、白名单、已封禁及本次误报保护继续生效。</p></CardHeader><CardContent className="p-0">
+        <Card className="min-w-0 overflow-hidden"><CardHeader className="border-b py-4"><CardTitle className="text-lg">可疑用户列表</CardTitle><p className="text-xs leading-relaxed text-muted-foreground">最近 7 天、当前规则版本的最新评估：包含 AI 疑似一人多号及规则命中的需复核账号，多号判断不要求规则高分。矩阵中的待扫、证据不足或未支持多号判断单独保留；管理员、白名单、已封禁及本次误报保护继续生效。</p></CardHeader><CardContent className="p-0">
           {candidateError && <div className="p-4"><Notice kind="error">{candidateError}</Notice></div>}
           {candidates?.truncated && <div className="p-4"><Notice kind="warning">候选历史达到读取上限，当前名单不是全部历史结果。</Notice></div>}
           {candidates?.items.length ? <Table className="min-w-[1160px]" containerClassName="scroll-region scroll-region--lg" containerLabel="可疑用户列表"><TableHeader><TableRow>{['用户', '一人多号 AI 结论', '规则证据与风险', '规则评分', '调用次数', '登录失败', '调用出口', '操作'].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{candidates.items.map(renderAIReviewRow)}</TableBody></Table>

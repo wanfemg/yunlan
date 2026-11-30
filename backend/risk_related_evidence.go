@@ -449,6 +449,55 @@ func finalizeRiskAssessment(assessment *riskAssessment) {
 	if assessment.Whitelisted {
 		assessment.AutoEligible, assessment.ProposedAction = false, "observe"
 	}
+	riskFinalizeDisposition(assessment)
+}
+
+func riskAssessmentDisposition(assessment *riskAssessment) string {
+	if assessment.Whitelisted {
+		return "excluded"
+	}
+	if assessment.AutoEligible {
+		return "action_required"
+	}
+	if riskAssessmentMultiAccountSuspected(*assessment) || len(assessment.Findings) > 0 ||
+		assessment.ProposedAction == "review" {
+		return "review"
+	}
+	return "observe"
+}
+
+func riskAssessmentCategories(assessment *riskAssessment) []string {
+	seen := map[string]bool{}
+	categories := []string{}
+	add := func(category string) {
+		if category != "" && !seen[category] {
+			seen[category] = true
+			categories = append(categories, category)
+		}
+	}
+	for _, finding := range assessment.Findings {
+		switch finding.ID {
+		case "token_fanout_with_burst", "quota_consumption_spike":
+			add("call_abuse")
+		case "repeated_login_failures", "login_failures_and_new_browser":
+			add("login_abuse")
+		case "claimed_account_login_failures":
+			add("account_abuse")
+		case "call_failure_rate_spike", "model_failure_concentration":
+			add("call_quality")
+		case "shared_token_accounts", "shared_verified_browser_accounts":
+			add("multi_account")
+		}
+	}
+	if len(assessment.MultiAccountEvidence) > 0 || riskAssessmentMultiAccountSuspected(*assessment) {
+		add("multi_account")
+	}
+	return categories
+}
+
+func riskFinalizeDisposition(assessment *riskAssessment) {
+	assessment.Disposition = riskAssessmentDisposition(assessment)
+	assessment.Categories = riskAssessmentCategories(assessment)
 }
 
 type riskReviewRecord struct {

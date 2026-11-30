@@ -57,6 +57,8 @@ type UserRiskAnalysis = {
   findings: RiskFinding[]
   score: number
   level: string
+  disposition?: string
+  categories?: string[]
   proposed_action: string
   auto_eligible: boolean
   whitelisted: boolean
@@ -106,8 +108,15 @@ const timestamps = new Intl.DateTimeFormat('zh-CN', {
 const actionLabels: Record<string, string> = {
   observe: '持续观察', review: '人工复核', ban: '建议封禁（规则）', unban: '建议解除封禁',
 }
-const levelLabels: Record<string, string> = {
-  high: '重点关注', medium: '需要复核', low: '未命中高分规则', unknown: '待确认',
+const dispositionLabels: Record<string, string> = {
+  action_required: '需处置', review: '需人工复核', observe: '仅记录', excluded: '已排除',
+}
+const dispositionVariants: Record<string, 'destructive' | 'warning' | 'success' | 'secondary'> = {
+  action_required: 'destructive', review: 'warning', observe: 'secondary', excluded: 'success',
+}
+const evidenceCategoryLabels: Record<string, string> = {
+  multi_account: '一人多号', login_abuse: '登录异常', call_abuse: '调用异常',
+  call_quality: '调用质量', account_abuse: '账号尝试',
 }
 const aiLabels: Record<string, string> = {
   not_requested: '未调用', disabled: '未启用', unconfigured: '未配置',
@@ -314,7 +323,7 @@ export default function UserRiskAnalysisPanel({
 
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       <Metric label="规则评分">{analysis ? <>{count(analysis.score)}<span className="text-xs font-normal text-muted-foreground"> / 100</span></> : '—'}</Metric>
-      <Metric label="规则风险等级">{analysis ? levelLabels[analysis.level] ?? analysis.level : '—'}</Metric>
+      <Metric label="处置建议">{analysis ? dispositionLabels[analysis.disposition ?? ''] ?? (analysis.whitelisted ? '已排除' : '待确认') : '—'}</Metric>
       <Metric label="处理意见">{analysis ? actionLabels[analysis.proposed_action] ?? analysis.proposed_action : '—'}</Metric>
       <Metric label="规则版本">{analysis ? `v${analysis.rule_version}` : '—'}</Metric>
     </div>
@@ -322,7 +331,8 @@ export default function UserRiskAnalysisPanel({
     {analysis && features && <>
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={analysis.level === 'high' ? 'destructive' : analysis.level === 'medium' ? 'warning' : 'secondary'}>{levelLabels[analysis.level] ?? analysis.level}</Badge>
+          <Badge variant={dispositionVariants[analysis.disposition ?? ''] ?? 'secondary'}>{dispositionLabels[analysis.disposition ?? ''] ?? (analysis.whitelisted ? '已排除' : '待确认')}</Badge>
+          {analysis.categories?.map(category => <Badge key={category} variant="outline">{evidenceCategoryLabels[category] ?? category}</Badge>)}
           <Badge variant={analysis.history_complete ? 'outline' : 'warning'}>{analysis.history_complete ? '调用与基线窗口已覆盖' : '历史覆盖不足或待确认'}</Badge>
           <Badge variant="secondary">{features.baseline_available ? '调用基线充足' : '调用基线不足'}</Badge>
           {analysis.whitelisted && <Badge variant="success">已排除自动处置</Badge>}
@@ -386,8 +396,7 @@ export default function UserRiskAnalysisPanel({
       <section className="space-y-3 rounded-lg border bg-muted/20 p-4">
         <div className="flex flex-wrap items-center gap-2"><h4 className="text-sm font-semibold">AI 辅助状态</h4><Badge variant="secondary">{aiLabels[analysis.ai?.status] ?? analysis.ai?.status ?? '—'}</Badge></div>
         {analysis.ai?.reason && <p className="text-sm leading-relaxed">{analysis.ai.reason}</p>}
-        {analysis.ai?.risk_level && <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-          <div><dt className="text-muted-foreground">模型判断</dt><dd className="mt-1">{levelLabels[analysis.ai.risk_level] ?? analysis.ai.risk_level}</dd></div>
+        {analysis.ai && <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div><dt className="text-muted-foreground">模型置信度</dt><dd className="mt-1">{analysis.ai.confidence == null ? '—' : `${Math.round(analysis.ai.confidence * 100)}%`}</dd></div>
           <div><dt className="text-muted-foreground">模型意见</dt><dd className="mt-1">{actionLabels[analysis.ai.recommendation ?? ''] ?? analysis.ai.recommendation ?? '—'}</dd></div>
         </dl>}

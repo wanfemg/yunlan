@@ -94,7 +94,7 @@ func TestRiskNotificationEventsRenderClearBoundedRiskDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message.Title != "[高风险待复核] 示例站点 · 12个账号" ||
+	if message.Title != "[需处置] 示例站点 · 12个账号" ||
 		!strings.Contains(message.Text, "等待人工复核") ||
 		strings.Count(message.Text, "- 账号 **#") != 10 ||
 		!strings.Contains(message.Text, "其余 2 个账号") ||

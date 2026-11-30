@@ -484,7 +484,7 @@ func TestRiskPreparedNewEvidenceReopensReviewedCandidateAndNotificationHTTP(t *t
 		t.Fatalf("new evidence failed to reopen its current candidate: %+v", candidates)
 	}
 	h.now += 46
-	if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[高风险待复核]") {
+	if message := h.dispatch(); !strings.HasPrefix(message.Markdown.Title, "[需处置]") {
 		t.Fatalf("new candidate did not produce a fresh risk notification: %s", message.Markdown.Title)
 	}
 }

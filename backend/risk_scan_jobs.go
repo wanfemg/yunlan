@@ -244,6 +244,7 @@ func (s *dashboardService) riskRuleAssessment(ctx context.Context, userID int64,
 	if assessment.Review != nil && assessment.Review.Status == "false_positive" {
 		assessment.AutoEligible, assessment.ProposedAction = false, "observe"
 	}
+	riskFinalizeDisposition(&assessment)
 	return assessment, nil
 }
 
@@ -455,6 +456,7 @@ func riskScanApplyAI(assessment *riskAssessment, user *riskScanUserProgress, res
 	if assessment.Whitelisted || assessment.Review != nil && assessment.Review.Status == "false_positive" {
 		assessment.AutoEligible = false
 	}
+	riskFinalizeDisposition(assessment)
 }
 
 func (s *dashboardService) runRiskScanJob(parent context.Context, id string) (resultErr error) {

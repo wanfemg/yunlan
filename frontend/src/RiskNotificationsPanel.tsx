@@ -220,7 +220,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
 
   const name = draft.site_name.trim() || '云岚站长后台'
   const previews: Record<string, { title: string; text: string }> = {
-    risk: { title: `[高风险待复核] ${name} · 3个账号`, text: '结论：发现 3 个高风险账号，等待人工复核\n命中：调用突增、令牌多出口\n\n账号 #102 · 高风险 · 2项规则\n账号 #118 · 高风险 · 3项规则\n账号 #126 · 高风险 · 2项规则\n\n处置：尚未封禁\n时间：2026-11-29 10:30 · Asia/Shanghai\n查看：风控中心 / 可疑用户' },
+    risk: { title: `[需人工复核] ${name} · 3个账号`, text: '结论：发现 3 个需复核账号，等待人工复核\n命中：调用突增、令牌多出口\n\n账号 #102 · 需人工复核 · 2项证据\n账号 #118 · 需人工复核 · 3项证据\n账号 #126 · 需人工复核 · 2项证据\n\n处置：尚未封禁\n时间：2026-11-29 10:30 · Asia/Shanghai\n查看：风控中心 / 可疑用户' },
     action: { title: `[封禁已验证] ${name} · 账号 #102`, text: '结果：上游账号状态已核实为禁用\n来源：组合规则处置\n\n账号：#102\n操作：封禁\n核对：已完成\n\n时间：2026-11-29 10:35 · Asia/Shanghai\n查看：风控中心 / 处置记录' },
     fault: { title: `[检测异常] ${name} · AI审核暂不可用`, text: '状态：本次 AI 审核未通过，等待核查\n影响：保留规则结果，本次自动处置受阻\n\n异常：模型响应未通过验证\n处理：检查模型连接与检测记录\n\n时间：2026-11-29 10:40 · Asia/Shanghai\n查看：风控中心 / 扫描批次' },
   }
@@ -257,7 +257,7 @@ export default function RiskNotificationsPanel({ tokenVersion, revision, onUnaut
           <h3 className="flex items-center gap-2 text-base font-semibold"><ShieldAlert className="h-4 w-4 text-muted-foreground" />通知范围</h3>
           <div className="space-y-4">
             <div className="divide-y">{eventOptions.map(item => <label key={item.key} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"><input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-primary" checked={draft[item.key]} onChange={event => change(item.key, event.target.checked)} /><span className="min-w-0 text-sm font-medium">{item.label}<small className="mt-1 block text-xs font-normal leading-5 text-muted-foreground">{item.detail}</small></span></label>)}</div>
-            <div className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2"><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>最低风险级别</span><Select aria-label="最低风险级别" value={draft.minimum_level} onChange={event => change('minimum_level', event.target.value as 'medium' | 'high')}><option value="medium">中风险及以上</option><option value="high">仅高风险</option></Select></label><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>重复风险提醒间隔（分钟）</span><Input type="number" min={1} max={1440} step={1} value={draft.cooldown_minutes} onChange={event => change('cooldown_minutes', Number(event.target.value))} /></label></div>
+            <div className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2"><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>最低提醒级别</span><Select aria-label="最低提醒级别" value={draft.minimum_level} onChange={event => change('minimum_level', event.target.value as 'medium' | 'high')}><option value="medium">需复核及以上</option><option value="high">仅需处置</option></Select></label><label className="min-w-0 space-y-1.5 text-xs font-medium"><span>重复风险提醒间隔（分钟）</span><Input type="number" min={1} max={1440} step={1} value={draft.cooldown_minutes} onChange={event => change('cooldown_minutes', Number(event.target.value))} /></label></div>
             <p className="text-xs leading-5 text-muted-foreground">相同风险聚合去重，风险升级仍提醒。通知意见不等于封禁，已验证处置单独标注。</p>
           </div>
         </section>
